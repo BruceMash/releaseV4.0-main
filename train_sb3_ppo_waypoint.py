@@ -47,7 +47,8 @@ from waypoint_params import (
     build_waypoint_env_kwargs,
     _merge_args_from_config_json,
     DEFAULT_TERRAIN_CSV,
-    TASK_ICON_PATH
+    TASK_ICON_PATH,
+    UAV_ICON_PATH
 )
 
 # DEFAULT_TERRAIN_CSV = os.path.join("Envs", "jiangning_mountain_simplified_smoother.csv")
