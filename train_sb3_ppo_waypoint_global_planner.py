@@ -143,8 +143,8 @@ def make_env(n_agents=5, max_steps=200, args=None):
 
 def train(args):
     run_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    log_dir = f"./sb3_logs_waypoint/{run_id}/"
-    model_dir = f"./sb3_models_waypoint/{run_id}/"
+    log_dir = f"./sb3_logs_waypoint_global/{run_id}/"
+    model_dir = f"./sb3_models_waypoint_global/{run_id}/"
     os.makedirs(log_dir, exist_ok=True)
     os.makedirs(model_dir, exist_ok=True)
 
@@ -234,7 +234,7 @@ def _resolve_eval_model_path(args):
         return explicit_model_path
 
     if args.run_id:
-        model_dir = f"./sb3_models_waypoint/{args.run_id}/"
+        model_dir = f"./sb3_models_waypoint_global/{args.run_id}/"
         best_model = os.path.join(model_dir, "best_model", "best_model.zip")
         final_model = os.path.join(model_dir, "ppo_uav_waypoint_final.zip")
         if os.path.exists(best_model):
@@ -364,7 +364,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Waypoint Global 训练与评估脚本")
     add_global_planner_arguments(parser)
     args = parser.parse_args()
-    
+
     # parser = argparse.ArgumentParser(description="Waypoint 3D UAV PPO 训练与评估脚本")
     # parser.add_argument("--mode", type=str, default="train", choices=["train", "eval"])
     # parser.add_argument("--n_agents", type=int, default=10, help="训练/测试的无人机数量")

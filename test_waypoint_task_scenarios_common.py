@@ -1,4 +1,14 @@
-﻿import argparse
+﻿'''
+调用示例
+python test_waypoint_collaborative_tasks.py
+    --scenario_json Configs\fixed_task_scenarios\scenario_A_collaborate.json ^
+    --global_planner_model_path sb3_models_waypoint\model\best_model.zip ^
+    --eval_model_path sb3_models_waypoint\selected\uav_waypoint_ppo_2600000_steps.zip ^
+    --total_timesteps 6000
+'''
+
+
+import argparse
 import copy
 import datetime
 import importlib
@@ -3430,7 +3440,7 @@ def build_base_parser(description): # 构建参数parser
     parser.add_argument("--global_waypoint_smoothing_alpha", type=float, default=0.25)
     parser.add_argument("--global_segment_lookahead_distance", type=float, default=1.5)
     parser.add_argument("--global_segment_min_progress_ratio", type=float, default=0.2)
-    
+
     parser.add_argument("--eval_turn_limit_deg", type=float, default=35.0)
     parser.add_argument("--spawn_max_height", type=float, default=30.0)
     parser.add_argument("--ground_target_clearance", type=float, default=0.2)
