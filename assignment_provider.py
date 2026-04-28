@@ -1,6 +1,19 @@
 """
-assignment_provider.py
 智能空面协同任务博弈对抗规划系统 - 对接程序（路径规划端标准接口）
+
+核心模块：
+  1. _global_state    : 全局状态缓存（环境上下文、上次分配结果、未激活目标集合）
+  2. _parse_scenario  : 场景解析（从 JSON 提取平台/目标配置、障碍物、类型分配）
+  3. _load_model      : 模型加载（Encoder/Actor/Critic 权重，支持维度不匹配时跳过）
+  4. _format_agent_queues : 分配结果格式化（内部索引 → 路径规划端 task_name 队列）
+  5. _format_assignment_text : 文本输出（航程代价、时间代价、任务收益、覆盖统计）
+  6. _save_3d_assignment : 3D 可视化（左侧场景图 + 右上任务序列 + 右下俯视图）
+  7. _compare_assignments : 重分配对比（支持显示损失平台的状态变化表格）
+  8. _apply_nearest_fallback : 就近回退修正（对跑远平台替换为最近合法目标）
+  9. plan_assignments : 核心分配接口（支持 scenario_payload / 实时位置 / 本地文件三种数据源）
+ 10. assignment_provider : 框架标准入口（Waypoint 包装，补充 task_specs 与 agents 排序）
+ 11. run_standalone   : 独立测试模式（初始分配 → 平台损失重分配 → 新增目标重分配）
+
 调用方式：
   - 作为模块被路径规划端程序调用：提供 plan_assignments() / assignment_provider() 接口
   - 独立运行测试：python assignment_provider.py --standalone
@@ -12,6 +25,19 @@ import json
 import os
 import sys
 import time
+from system_params import (
+    COORD_SCALE,
+    DEFAULT_MODEL_PATH as PARAMS_MODEL_PATH,
+    DEFAULT_SCENARIO_PATH as PARAMS_SCENARIO_PATH,
+    DEFAULT_PLATFORM_TYPES as PARAMS_PLATFORM_TYPES,
+    DEFAULT_TARGET_TYPES as PARAMS_TARGET_TYPES,
+    FIXED_THREATS,
+    FALLBACK_DISTANCE_THRESHOLD,
+    FALLBACK_IMPROVE_RATIO,
+    FALLBACK_MIN_DISTANCE,
+    assign_platform_types,
+    assign_target_types,
+)
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -43,27 +69,11 @@ except ImportError:
 
 warnings.filterwarnings('ignore')
 
-# ============================================================
-# 2. 可修改的默认配置区（根据实际场景调整）
-# ============================================================
-DEFAULT_MODEL_PATH: str = "best_model_checkpoint.pth"
-"""训练好的最优模型文件路径（含 Encoder + Actor + Critic 权重）"""
-
-DEFAULT_SCENARIO_PATH: str = r"D:\PythonProject2\scenario_A_collaborate.json"
-"""默认场景 JSON 文件路径；独立运行测试时使用"""
-
-# 平台类型分配规则（10 平台示例；如平台数变化会自动按百分比循环）
-DEFAULT_PLATFORM_TYPES: List[str] = [
-    '侦察', '侦察', '侦察',
-    '打击', '打击', '察打一体',
-    '察打一体', '察打一体', '察打一体', '察打一体'
-]
-
-# 目标类型分配规则（16 目标示例；侦察在前，察打一体在后）
-DEFAULT_TARGET_TYPES: List[str] = ['侦察'] * 6 + ['察打一体'] * 10
-
-# 坐标单位转换：scenario_A.json 中坐标为 km，需转为 m（×1000）
-COORD_SCALE: float = 1000.0
+DEFAULT_MODEL_PATH: str = PARAMS_MODEL_PATH
+DEFAULT_SCENARIO_PATH: str = PARAMS_SCENARIO_PATH
+DEFAULT_PLATFORM_TYPES: List[str] = PARAMS_PLATFORM_TYPES
+DEFAULT_TARGET_TYPES: List[str] = PARAMS_TARGET_TYPES
+COORD_SCALE: float = COORD_SCALE  # 来自 system_params
 
 
 def _norm_position(pos) -> list[float]:
@@ -106,56 +116,17 @@ _global_state: Dict[str, Any] = {
 def _assign_platform_types(n: int) -> List[str]:
     """
     按百分比分配平台类型：30% 侦察, 20% 打击, 50% 察打一体（取整，总和=n）。
-
-    Args:
-        n: 平台数量 [无量纲]。
-
-    Returns:
-        平台类型字符串列表，长度 = n。
+    参数已移至 system_params.py，此处直接调用。
     """
-    if n <= 0:
-        return []
-    n_recon = round(n * 0.30)
-    n_strike = round(n * 0.20)
-    n_multi = n - n_recon - n_strike
-    # 修正取整误差
-    while n_recon + n_strike + n_multi != n:
-        if n_recon + n_strike + n_multi < n:
-            n_multi += 1
-        else:
-            if n_strike > 0:
-                n_strike -= 1
-            elif n_recon > 0:
-                n_recon -= 1
-            else:
-                n_multi -= 1
-    return ['侦察'] * n_recon + ['打击'] * n_strike + ['察打一体'] * n_multi
+    return assign_platform_types(n)
 
 
 def _assign_target_types(n: int) -> List[str]:
     """
     按百分比分配目标类型：40% 侦察, 60% 察打一体（取整，总和=n）。
-
-    Args:
-        n: 目标数量 [无量纲]。
-
-    Returns:
-        目标类型字符串列表，长度 = n。
+    参数已移至 system_params.py，此处直接调用。
     """
-    if n <= 0:
-        return []
-    n_recon = round(n * 0.40)
-    n_multi = n - n_recon
-    while n_recon + n_multi != n:
-        if n_recon + n_multi < n:
-            n_multi += 1
-        else:
-            if n_recon > 0:
-                n_recon -= 1
-            else:
-                n_multi -= 1
-    return ['侦察'] * n_recon + ['察打一体'] * n_multi
-
+    return assign_target_types(n)
 
 def _get_platform_type_by_index(idx: int, total: int) -> str:
     """
@@ -193,8 +164,6 @@ def _get_target_type_by_index(idx: int, total: int) -> str:
 
 def _parse_scenario(scenario_payload: dict) -> Tuple[List[dict], List[dict], list, list, list]:
     """
-    从 scenario_A.json 结构解析为 bibi.py 需要的 platform_configs / target_configs。
-
     平台/目标类型按百分比动态分配：
       - 平台：30% 侦察, 20% 打击, 50% 察打一体
       - 目标：40% 侦察, 60% 察打一体
@@ -291,7 +260,7 @@ def _parse_scenario(scenario_payload: dict) -> Tuple[List[dict], List[dict], lis
         if len(obs) >= 2:
             ox = float(obs[0]) * COORD_SCALE
             oy = float(obs[1]) * COORD_SCALE
-            radius = float(obs[2]) * COORD_SCALE if len(obs) >= 3 else 3000.0  # 默认 3km
+            radius = float(obs[2]) * COORD_SCALE if len(obs) >= 3 else 6000.0  # 默认 6km
             obstacles.append([ox, oy, radius])
 
     return platform_configs, target_configs, agent_names, task_ids, obstacles
@@ -483,8 +452,8 @@ def _save_3d_assignment(env: TerrainEnv,
             'line': '#5dade2', 'arr': '#1a5276',
         },
         '打击': {
-            'plat': '#d4ac0d', 'tgt': '#f1c40f',
-            'line': '#f4d03f', 'arr': '#9a7d0a',
+            'plat': '#d4ac0d',  'tgt': '#f1c40f',
+            'line': '#000000',  'arr': '#000000',
         },
         '察打一体': {
             'plat': '#c0392b', 'tgt': '#e74c3c',
@@ -563,19 +532,19 @@ def _save_3d_assignment(env: TerrainEnv,
             if isinstance(obs, dict):
                 ox = float(obs.get('x', obs.get('center', [0, 0])[0]))
                 oy = float(obs.get('y', obs.get('center', [0, 0])[1]))
-                radius = float(obs.get('radius', obs.get('r', 3000.0)))
+                radius = float(obs.get('radius', obs.get('r', 6000.0)))
                 obs_list.append([ox, oy, radius])
             elif isinstance(obs, (list, tuple, np.ndarray)):
                 arr = list(obs)
                 if len(arr) >= 2:
                     ox, oy = float(arr[0]), float(arr[1])
-                    radius = float(arr[2]) if len(arr) >= 3 else 3000.0
+                    radius = float(arr[2]) if len(arr) >= 3 else 6000.0
                     obs_list.append([ox, oy, radius])
 
     if obs_list:
         for obs in obs_list:
             ox, oy, obs_radius = obs
-            obs_height = 10000.0  # 障碍物高度 [m]
+            obs_height = 20000.0  # 障碍物高度 [m]
 
             z_obs = np.linspace(0, obs_height, 8)
             theta_obs = np.linspace(0, 2 * np.pi, 16)
@@ -638,7 +607,7 @@ def _save_3d_assignment(env: TerrainEnv,
             if tid >= len(env.targets):
                 continue
             t = env.targets[tid]
-            c = CMAP.get(t.task_type, CMAP['侦察'])
+            c = CMAP.get(p.type, CMAP['侦察'])
             lw, ls = (3.5, '-') if idx == 0 else (2.5, '--')
             ax.plot([prev_pos[0], t.position[0]],
                     [prev_pos[1], t.position[1]],
@@ -788,7 +757,7 @@ def _save_3d_assignment(env: TerrainEnv,
             if tid >= len(env.targets):
                 continue
             t = env.targets[tid]
-            c = CMAP.get(t.task_type, CMAP['侦察'])
+            c = CMAP.get(p.type, CMAP['侦察'])
             lw, ls = (2.5, '-') if idx == 0 else (1.8, '--')
             ax3.plot([prev_pos[0], t.position[0]],
                      [prev_pos[1], t.position[1]],
@@ -946,7 +915,7 @@ def _apply_nearest_fallback(assignment: Dict[int, List[int]], env: TerrainEnv) -
         if first_tid >= len(env.targets):
             continue
         dist = float(np.linalg.norm(env.platforms[pid].position - env.targets[first_tid].position))
-        if dist > 20e3:  # 20 km
+        if dist > FALLBACK_DISTANCE_THRESHOLD:  # 统一配置，默认20km
             far_platforms.append((dist, pid, first_tid, tids))
 
     # 远的先处理！这样跑最远的平台优先释放远处目标、抢占近处目标
@@ -986,7 +955,7 @@ def _apply_nearest_fallback(assignment: Dict[int, List[int]], env: TerrainEnv) -
                 best_alt = alt_tid
 
         # 必须明显更近才换（至少近一半以上，防止微调引发震荡）
-        if best_alt is not None and cur_dist > 15e3 and best_dist < cur_dist * 0.8:
+        if best_alt is not None and cur_dist > FALLBACK_MIN_DISTANCE and best_dist < cur_dist * FALLBACK_IMPROVE_RATIO:
             print(f"🔄 就近: P{pid}({p.type}) T{first_tid}({first_t.task_type},{cur_dist / 1000:.1f}km) "
                   f"→ T{best_alt}({env.targets[best_alt].task_type},{best_dist / 1000:.1f}km)")
             tids[0] = best_alt
@@ -1302,14 +1271,7 @@ def plan_assignments(
 
     # 设置固定威胁区域（每次调用都重置，避免重复累积）
     env_local.threats = []
-    fixed_threats = [
-        {'center': [20000, 20000, 0], 'radius': 13000, 'type': 'radar'},
-        {'center': [20000, 80000, 0], 'radius': 9000, 'type': 'no_fly'},
-        {'center': [80000, 20000, 0], 'radius': 13000, 'type': 'radar'},
-        {'center': [80000, 80000, 0], 'radius': 13000, 'type': 'no_fly'},
-        {'center': [50000, 50000, 0], 'radius': 15000, 'type': 'radar'},
-        {'center': [50000, 15000, 0], 'radius': 9000, 'type': 'no_fly'},
-    ]
+    fixed_threats = FIXED_THREATS  # 从 system_params.py 统一配置
     for cfg in fixed_threats:
         env_local.threats.append(Threat(
             center=np.array(cfg['center'], dtype=np.float32),

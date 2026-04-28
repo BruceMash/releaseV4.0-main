@@ -41,6 +41,16 @@ from matplotlib.gridspec import GridSpec
 from typing import Dict, List, Tuple, Optional, Set
 import time
 from dataclasses import dataclass
+from system_params import (
+    Config, config,  # 配置类
+    MAP_SIZE_X, MAP_SIZE_Y, MAP_HEIGHT,
+    PLATFORM_DIM, TARGET_DIM, HIDDEN_DIM,
+    PLATFORM_DEFAULT_MAX_RANGE, PLATFORM_DEFAULT_SPEED, PLATFORM_DEFAULT_PAYLOAD,
+    ESTIMATOR_LAMBDA_T, ESTIMATOR_LAMBDA_N, ESTIMATOR_MIN_DS,
+    PLANNER_SAFETY_MARGIN, PLANNER_MIN_TURN_RADIUS, PLANNER_MAX_CLIMB_RATE, PLANNER_TERRAIN_CLEARANCE,
+    USE_REAL_TERRAIN, TERRAIN_CSV_PATH,
+    N_PLATFORMS, N_GEO_TARGETS,
+)
 import warnings
 import os
 import threading
@@ -51,76 +61,6 @@ warnings.filterwarnings('ignore')
 plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False
 plt.rcParams['mathtext.default'] = 'regular'
-
-@dataclass
-class Config:
-    """配置类"""
-    MAP_SIZE_X: float = 100e3  # X 方向地图边长 [m]，经验范围：50e3 ~ 200e3 (50~200km)
-    MAP_SIZE_Y: float = 100e3  # Y 方向地图边长 [m]，经验范围：50e3 ~ 200e3
-    MAP_HEIGHT: float = 100e3  # 最大飞行高度 [m]，经验范围：10e3 ~ 150e3
-
-    # ========== 实体数量 ==========
-    N_PLATFORMS: int = 10  # 平台数量
-    N_TARGETS: int = 16  # 地理目标数量
-    # 注意：内部节点数 = 侦察×1 + 察打一体×2，通常为 26
-
-    # ========== 网络维度 ==========
-    PLATFORM_DIM: int = 11  # 平台状态向量维度 [无量纲]，固定编码：
-    # pos(3) + payload(1) + fuel(1) + type_onehot(4) + n_tasks(1) + avail(1) = 11
-    TARGET_DIM: int = 16  # 目标状态向量维度 [无量纲]，固定编码：
-    # pos(3) + threat(1) + value(1) + time_win(2) + req_payload(1) + type_onehot(3) + flags(5) = 16
-    HIDDEN_DIM: int = 256  # GNN 隐藏层维度 [无量纲]，经验范围：128~512（显存允许时越大拟合能力越强）
-    ACTION_DIM: int = 17  # 动作空间维度 [无量纲]，= N_TARGETS(16) + 1(idle)，随目标数动态调整
-
-    # ========== 时序约束 ==========
-    PENALTY_TEMPORAL: float = 100.0  # 时序违反惩罚系数 [无量纲]，经验范围：50~500
-    REWARD_TEMPORAL: float = 10.0  # 时序满足奖励系数 [无量纲]，经验范围：5~50
-
-    # ========== 探索重启机制 ==========
-    EXPLORATION_RESTART_EVERY: int = 600  # 探索重启周期 [回合]，经验范围：300~1000
-    RESTART_EPSILON: float = 0.5  # 重启后初始探索率 [0~1]，经验范围：0.3~0.8
-
-    # ========== SAC 算法参数 ==========
-    GAMMA: float = 0.99  # 折扣因子 [0~1]，经验范围：0.95~0.999
-    TAU: float = 0.005  # 软更新系数 [0~1]，经验范围：0.001~0.01（越小越稳定，收敛越慢）
-    LR_ACTOR: float = 3e-4  # Actor 学习率 [无量纲]，经验范围：1e-5 ~ 1e-3
-    LR_CRITIC: float = 3e-4  # Critic 学习率 [无量纲]，经验范围：1e-5 ~ 1e-3
-    BUFFER_SIZE: int = 500000  # 经验回放缓冲区容量 [条]，经验范围：100000~1000000
-    BATCH_SIZE: int = 128  # 训练批次大小 [条]，经验范围：64~512（受显存限制）
-
-    # ========== 训练控制 ==========
-    MAX_EPISODES: int = 500  # 最大训练回合数 [回合]，经验范围：200~10000
-    MAX_STEPS: int = 1  # 每回合最大步数 [步]，任务分配通常单步决策，范围：1~5
-    WARMUP_STEPS: int = 200  # 预热步数 [步]，经验范围：100~1000（需 > BATCH_SIZE）
-    UPDATE_INTERVAL: int = 1  # 网络更新间隔 [步]，经验范围：1~10（1 表示每步都更新）
-
-    # ========== 探索率衰减 (Epsilon-Greedy) ==========
-    EPSILON_START: float = 0.7  # 初始探索率 [0~1]，经验范围：0.5~1.0
-    EPSILON_END: float = 0.35  # 最小探索率 [0~1]，经验范围：0.05~0.5
-    EPSILON_DECAY: float = 0.998  # 探索率衰减系数 [0~1]，经验范围：0.99~0.9999（越接近 1 衰减越慢）
-    PARAM_NOISE_SCALE: float = 0.07  # 参数噪声强度 [无量纲]，经验范围：0.01~0.2（重启探索时使用）
-    ACTION_NOISE_TEMP: float = 1.5  # 动作选择温度 [无量纲]，经验范围：0.5~3.0（越大分布越均匀，越随机）
-
-    # ========== 约束惩罚（仅用于统计与奖励整形，不直接参与梯度） ==========
-    PENALTY_DUPLICATE: float = 500.0  # 重复分配惩罚 [无量纲]，经验范围：100~1000
-    PENALTY_DUPLICATE_EXP: float = 2.0  # 重复分配惩罚指数 [无量纲]，经验范围：1.0~3.0
-    PENALTY_CAPABILITY: float = 50.0  # 能力不匹配惩罚 [无量纲]，经验范围：10~200
-    PENALTY_PAYLOAD: float = 30.0  # 载荷不足惩罚 [无量纲]，经验范围：10~100
-    PENALTY_RANGE: float = 40.0  # 航程超限惩罚 [无量纲]，经验范围：10~100
-
-    # ========== 奖励缩放与裁剪（数值稳定性） ==========
-    REWARD_SCALE: float = 10.0  # 奖励缩放因子 [无量纲]，经验范围：1~50
-    REWARD_MAX: float = 50.0  # 奖励上限 [无量纲]，经验范围：10~100
-    REWARD_MIN: float = -20.0  # 奖励下限 [无量纲]，经验范围：-50~-10
-    REWARD_NORM_WINDOW: int = 1000  # 奖励归一化窗口 [回合]，经验范围：100~5000
-
-    # ========== 收敛监控 ==========
-    CONVERGENCE_WINDOW: int = 50  # 收敛检查窗口 [回合]，经验范围：20~200
-    CONVERGENCE_THRESHOLD: float = 0.01  # 收敛阈值 [无量纲]，经验范围：0.001~0.05（窗口内奖励相对变化比例）
-    PATIENCE: int = 1000  # 早停耐心值 [回合]，经验范围：100~5000
-    MIN_EPISODES: int = 1500  # 最少训练回合 [回合]，经验范围：500~5000
-    SAVE_BEST: bool = True  # 是否保存最佳模型 [bool]，建议：True
-
 
 config = Config()
 
@@ -254,10 +194,10 @@ class RoutePlanner:
                 """
         # 知识引导的规划参数（来自专家经验）
         self.knowledge_params = {
-            'safety_margin': 2000.0,  # 威胁区安全余量(m)
-            'min_turn_radius': 500.0,  # 最小转弯半径(m)
-            'max_climb_rate': 30.0,  # 最大爬升率(m/s)
-            'terrain_clearance': 100.0  # 地形安全高度(m)
+            'safety_margin': PLANNER_SAFETY_MARGIN,
+            'min_turn_radius': PLANNER_MIN_TURN_RADIUS,
+            'max_climb_rate': PLANNER_MAX_CLIMB_RATE,
+            'terrain_clearance': PLANNER_TERRAIN_CLEARANCE
         }
 
     def plan_path(self, start: np.ndarray, end: np.ndarray, platform_type: str = 'UAV',
@@ -370,8 +310,7 @@ class RoutePlanner:
         turn_radius = {
             'UAV': 800.0,
             'UCAV': 1200.0,
-            'USV': 2000.0,
-            'UUV': 3000.0
+            'USV': 2000.0
         }.get(platform_type, 1000.0)
 
         smoothed = [waypoints[0]]
@@ -424,7 +363,9 @@ class RouteEstimator:
     """
 
     def __init__(self, terrain: TerrainLoader, threats: List[Threat],
-                 lambda_t: float = 0.3, lambda_n: float = 0.5, min_ds: float = 100.0):
+                 lambda_t: float = ESTIMATOR_LAMBDA_T,
+                 lambda_n: float = ESTIMATOR_LAMBDA_N,
+                 min_ds: float = ESTIMATOR_MIN_DS):
         self.terrain = terrain
         self.threats = threats
         self.lambda_t = lambda_t  # 地形惩罚系数
@@ -521,9 +462,9 @@ class Platform:
         '察打一体': ['侦察', '打击', '察打一体']
     }
 
-    DEFAULT_MAX_RANGE = {'侦察': 500e3, '打击': 800e3, '察打一体': 600e3}
-    DEFAULT_SPEED = {'侦察': 300, '打击': 250, '察打一体': 280}
-    DEFAULT_PAYLOAD = {'侦察': 4, '打击': 6, '察打一体': 5}
+    DEFAULT_MAX_RANGE = PLATFORM_DEFAULT_MAX_RANGE
+    DEFAULT_SPEED = PLATFORM_DEFAULT_SPEED
+    DEFAULT_PAYLOAD = PLATFORM_DEFAULT_PAYLOAD
 
     def __init__(self, id: int, pos: np.ndarray, ptype: str = '侦察',
                  max_range: float = None, speed: float = None, payload: int = None):
@@ -990,11 +931,10 @@ class TerrainEnv(Environment):
             print(f"环境重置: 任务位置已重新随机化")
 
 
-# ========== 1. 动态维度GNN编码器（替换原SimpleEncoder）==========
+# ========== 1. 动态维度GNN编码器==========
 class GATEncoder(nn.Module):
     """
-        图注意力编码器（替换原 SimpleEncoder）。
-
+        图注意力编码器
         支持变长输入（平台数/目标数变化时自动适配）。
 
         Attributes:
@@ -1529,7 +1469,6 @@ class TaskSystem:
         """
     def __init__(self, env):
         self.env = env
-        # 替换为动态编码器（支持变长输入）
         self.encoder = GATEncoder(config.HIDDEN_DIM)  # 修改这里
         self.masac = MASAC()
         self.device = self.masac.device
@@ -4583,16 +4522,16 @@ if __name__ == "__main__":
 
     # ========== 外部输入示例 ==========
     platforms_input = [
-        {'type': '侦察', 'payload': 6, 'max_range': 100e3, 'pos': [66000, 46000, 13000]},
-        {'type': '侦察', 'payload': 6, 'max_range': 100e3, 'pos': [45000, 45000, 13000]},
-        {'type': '侦察', 'payload': 6, 'max_range': 100e3, 'pos': [58000, 48000, 13000]},
-        {'type': '打击', 'payload': 8, 'max_range': 100e3, 'pos': [20000, 60000, 12000]},
-        {'type': '打击', 'payload': 8, 'max_range': 100e3, 'pos': [51000, 31000, 12000]},
-        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [32000, 52000, 12500]},
-        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [10000, 20000, 12500]},
-        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [71000, 21000, 12500]},
-        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [43000, 13000, 12500]},
-        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [34000, 64000, 12500]},
+        {'type': '侦察', 'payload': 6, 'max_range': 150e3, 'pos': [66000, 46000, 13000]},
+        {'type': '侦察', 'payload': 6, 'max_range': 150e3, 'pos': [45000, 45000, 13000]},
+        {'type': '侦察', 'payload': 6, 'max_range': 150e3, 'pos': [58000, 48000, 13000]},
+        {'type': '打击', 'payload': 8, 'max_range': 200e3, 'pos': [20000, 60000, 12000]},
+        {'type': '打击', 'payload': 8, 'max_range': 200e3, 'pos': [51000, 31000, 12000]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 180e3, 'pos': [32000, 52000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 180e3, 'pos': [10000, 20000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 180e3, 'pos': [71000, 21000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 180e3, 'pos': [43000, 13000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 180e3, 'pos': [34000, 64000, 12500]},
     ]
 
     targets_input = [

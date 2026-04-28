@@ -1,62 +1,62 @@
-'''
-⚠️ 此为训练参数配置文件，不是训练脚本，对应train_sb3_ppo_waypoint.py
-========== 训练命令示例 ==========
-python train_sb3_ppo_waypoint.py ^
-    --mode train ^
-    --n_agents 10 ^
-    --max_steps 3000 ^
-    --total_timesteps 8000000 ^
-    --device cpu ^
-    --obstacle_rule hybrid ^
-    --num_obstacles 0 ^
-    --terrain_enabled True ^
-    --terrain_csv_path Envs\jiangning_mountain_simplified_smoother.csv ^
-    --space_x 100.0 --space_y 100.0 --space_z 100.0 ^
-    --lidar_rays 24 --lidar_range 0.2 ^
-    --uav_speed 0.06 --decision_period 1.0 --goal_threshold 1.0 ^
-    --step_penalty -0.02 ^
-    --progress_reward_scale 2.0 ^
-    --obstacle_collision_penalty 80 ^
-    --agent_collision_penalty 160 ^
-    --goal_reward 1500 ^
-    --timeout_penalty_scale 10 ^
-    --collision_radius 0.02 ^
-    --eval_freq 10000
+# '''
+# ⚠️ 此为训练参数配置文件，不是训练脚本，对应train_sb3_ppo_waypoint.py
+# ========== 训练命令示例 ==========
+# python train_sb3_ppo_waypoint.py ^
+#     --mode train ^
+#     --n_agents 10 ^
+#     --max_steps 3000 ^
+#     --total_timesteps 8000000 ^
+#     --device cpu ^
+#     --obstacle_rule hybrid ^
+#     --num_obstacles 0 ^
+#     --terrain_enabled True ^
+#     --terrain_csv_path Envs\jiangning_mountain_simplified_smoother.csv ^
+#     --space_x 100.0 --space_y 100.0 --space_z 100.0 ^
+#     --lidar_rays 24 --lidar_range 0.2 ^
+#     --uav_speed 0.06 --decision_period 1.0 --goal_threshold 1.0 ^
+#     --step_penalty -0.02 ^
+#     --progress_reward_scale 2.0 ^
+#     --obstacle_collision_penalty 80 ^
+#     --agent_collision_penalty 160 ^
+#     --goal_reward 1500 ^
+#     --timeout_penalty_scale 10 ^
+#     --collision_radius 0.02 ^
+#     --eval_freq 10000
 
-========== 从 checkpoint 恢复训练 ==========
-python train_sb3_ppo_waypoint.py ^
-    --mode train ^
-    --resume_run_id 20260428_103800 ^
-    --resume_model_path sb3_models_waypoint\20260428_103800\checkpoints\uav_waypoint_ppo_50000_steps.zip ^
-    --total_timesteps 12000000
+# ========== 从 checkpoint 恢复训练 ==========
+# python train_sb3_ppo_waypoint.py ^
+#     --mode train ^
+#     --resume_run_id 20260428_103800 ^
+#     --resume_model_path sb3_models_waypoint\20260428_103800\checkpoints\uav_waypoint_ppo_50000_steps.zip ^
+#     --total_timesteps 12000000
 
-========== 评估/测试命令示例 ==========
-    python train_sb3_ppo_waypoint.py ^
-    --mode eval ^
-    --n_agents 10 ^
-    --max_steps 3000 ^
-    --device cpu ^
-    --run_id "" ^
-    --eval_model_path "" ^
-    --eval_gif_fps 10 ^
-    --eval_render_every 5 ^
-    --eval_capture_every 5 ^
-    --eval_history_stride 3 ^
-    --eval_terrain_stride 2 ^
-    --eval_pause 0.0 ^
-    --eval_render_mode False ^
-    --eval_deadlock_window 10 ^
-    --eval_deadlock_motion_epsilon 0.01 ^
-    --eval_deadlock_distance_epsilon 0.001
+# ========== 评估/测试命令示例 ==========
+#     python train_sb3_ppo_waypoint.py ^
+#     --mode eval ^
+#     --n_agents 10 ^
+#     --max_steps 3000 ^
+#     --device cpu ^
+#     --run_id "" ^
+#     --eval_model_path "" ^
+#     --eval_gif_fps 10 ^
+#     --eval_render_every 5 ^
+#     --eval_capture_every 5 ^
+#     --eval_history_stride 3 ^
+#     --eval_terrain_stride 2 ^
+#     --eval_pause 0.0 ^
+#     --eval_render_mode False ^
+#     --eval_deadlock_window 10 ^
+#     --eval_deadlock_motion_epsilon 0.01 ^
+#     --eval_deadlock_distance_epsilon 0.001
 
-========== 指定 run_id 评估 ==========
-python train_sb3_ppo_waypoint.py ^
-    --mode eval ^
-    --run_id 20260428_103800 ^
-    --max_steps 5000 ^
-    --eval_render_mode True ^
-    --eval_pause 0.05
-'''
+# ========== 指定 run_id 评估 ==========
+# python train_sb3_ppo_waypoint.py ^
+#     --mode eval ^
+#     --run_id 20260428_103800 ^
+#     --max_steps 5000 ^
+#     --eval_render_mode True ^
+#     --eval_pause 0.05
+# '''
 
 import argparse
 import json

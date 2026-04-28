@@ -1,36 +1,36 @@
-"""
-⚠️ 此为训练参数配置文件，不是训练脚本，对应 train_sb3_ppo_waypoint_global_planner.py
+# """
+# ⚠️ 此为训练参数配置文件，不是训练脚本，对应 train_sb3_ppo_waypoint_global_planner.py
 
-========== 训练命令示例 ==========
-python train_sb3_ppo_waypoint_global_planner.py ^
-    --mode train ^
-    --n_agents 10 ^
-    --max_steps 200 ^
-    --total_timesteps 4000000 ^
-    --terrain_enabled True ^
-    --terrain_csv_path Envs\jiangning_mountain_simplified_smoother.csv
+# ========== 训练命令示例 ==========
+# python train_sb3_ppo_waypoint_global_planner.py ^
+#     --mode train ^
+#     --n_agents 10 ^
+#     --max_steps 200 ^
+#     --total_timesteps 4000000 ^
+#     --terrain_enabled True ^
+#     --terrain_csv_path Envs\jiangning_mountain_simplified_smoother.csv
 
-========== 评估/测试命令示例（自动选最新模型）==========
-python train_sb3_ppo_waypoint_global_planner.py ^
-    --mode eval ^
-    --n_agents 10 ^
-    --max_steps 200 ^
-    --scenario_json Configs\fixed_task_scenarios\scenario_A.json
+# ========== 评估/测试命令示例（自动选最新模型）==========
+# python train_sb3_ppo_waypoint_global_planner.py ^
+#     --mode eval ^
+#     --n_agents 10 ^
+#     --max_steps 200 ^
+#     --scenario_json Configs\fixed_task_scenarios\scenario_A.json
 
-========== 评估（指定 run_id）==========
-python train_sb3_ppo_waypoint_global_planner.py ^
-    --mode eval ^
-    --run_id 20260428_103800 ^
-    --n_agents 10 ^
-    --max_steps 500
+# ========== 评估（指定 run_id）==========
+# python train_sb3_ppo_waypoint_global_planner.py ^
+#     --mode eval ^
+#     --run_id 20260428_103800 ^
+#     --n_agents 10 ^
+#     --max_steps 500
 
-========== 评估（指定模型路径）==========
-python train_sb3_ppo_waypoint_global_planner.py ^
-    --mode eval ^
-    --eval_model_path sb3_models_waypoint\model\best_model.zip ^
-    --n_agents 10 ^
-    --max_steps 200
-"""
+# ========== 评估（指定模型路径）==========
+# python train_sb3_ppo_waypoint_global_planner.py ^
+#     --mode eval ^
+#     --eval_model_path sb3_models_waypoint\model\best_model.zip ^
+#     --n_agents 10 ^
+#     --max_steps 200
+# """
 
 import argparse
 import os

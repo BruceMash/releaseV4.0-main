@@ -1,12 +1,11 @@
-﻿'''
-调用示例
-python test_waypoint_collaborative_tasks.py
-    --scenario_json Configs\fixed_task_scenarios\scenario_A_collaborate.json ^
-    --global_planner_model_path sb3_models_waypoint\model\best_model.zip ^
-    --eval_model_path sb3_models_waypoint\selected\uav_waypoint_ppo_2600000_steps.zip ^
-    --total_timesteps 6000
-'''
+﻿
 
+# 调用示例
+# python test_waypoint_collaborative_tasks.py
+#     --scenario_json Configs\fixed_task_scenarios\scenario_A_collaborate.json ^
+#     --global_planner_model_path sb3_models_waypoint\model\best_model.zip ^
+#     --eval_model_path sb3_models_waypoint\selected\uav_waypoint_ppo_2600000_steps.zip ^
+#     --max_steps 6000
 
 import argparse
 import copy
@@ -35,9 +34,7 @@ from Envs.continuous_3d_waypoint_env_global_planner import (
     UAVWaypoint3DMAPFEnv as GlobalPlannerWaypointEnv,
 )
 from train_sb3_ppo_waypoint import (
-    DEFAULT_TERRAIN_CSV,
     _apply_eval_emergency_avoidance,
-    _build_waypoint_env_kwargs,
     _capture_figure_frame,
     _enforce_eval_min_agl,
     _get_hidden_eval_policy_config,
@@ -47,12 +44,15 @@ from train_sb3_ppo_waypoint import (
     _save_eval_artifacts,
     _smooth_eval_action,
     _resolve_model_path_from_dir,
-    _parse_bool_arg,
-    _merge_args_from_config_json,
 )
 
-plugin_dir = r"D:\RL_env\Lib\site-packages\PyQt6\Qt6\plugins\platforms"
-os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = plugin_dir
+from waypoint_params import(
+    build_waypoint_env_kwargs,
+    _parse_bool_arg,
+    DEFAULT_TERRAIN_CSV,
+    _merge_args_from_config_json
+)
+
 
 DEFAULT_MODEL_ROOT = "./sb3_models_waypoint"
 DEFAULT_GLOBAL_PLANNER_MODEL_ROOT = "./sb3_models_waypoint"
@@ -1927,7 +1927,7 @@ def _compute_guided_policy_action(env, state, model, agent, previous_action):
 
 
 def build_env(args):    # 构建路点环境
-    env_kwargs = _build_waypoint_env_kwargs(
+    env_kwargs = build_waypoint_env_kwargs(
         args_or_none=args,
         n_agents=args.n_agents,
         max_steps=args.max_steps,

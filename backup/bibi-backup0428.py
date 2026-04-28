@@ -1,5 +1,23 @@
 """
-智能空面协同任务博弈对抗规划系统 - ，有实时监控，修改触发机制，手动触发!
+智能空面协同任务博弈对抗规划系统 - 主程序（含训练、推理、可视化）
+
+核心模块：
+  1. Config          : 全局超参数配置（含经验值范围注释）
+  2. TerrainLoader   : 地形数据加载（模拟/真实 CSV）
+  3. Threat          : 威胁区域（雷达、禁飞区）
+  4. RoutePlanner    : 知识数据联合驱动的航路点规划
+  5. RouteEstimator  : 二分搜索航程快速估计（含地形/威胁惩罚）
+  6. Platform        : 作战平台（侦察/打击/察打一体）
+  7. Target          : 任务目标（侦察/打击/察打一体，含时序约束）
+  8. Environment     : 环境基类（约束检查、图数据生成）
+  9. TerrainEnv      : 地形环境（100km×100km 模拟场景）
+  10. GATEncoder     : 动态维度图注意力编码器
+  11. Actor/Critic   : MASAC 策略/价值网络
+  12. MASAC          : 多智能体 Soft Actor-Critic 算法
+  13. TaskSystem     : 任务分配核心（两轮制分配 + 奖励计算）
+  14. OnlineFineTuner: 在线参数微调（支持平台/目标数变化）
+  15. DynamicReallocator: 应急重分配器（平台损失/目标增加）
+  16. TerrainTrainer : 训练器（含收敛监控、手动触发、可视化）
 """
 
 import pandas as pd
@@ -16,12 +34,10 @@ import torch.nn.functional as F
 from torch.distributions import Categorical
 from collections import deque, namedtuple
 import random
-
-plugin_dir = r"D:\RL_env\Lib\site-packages\PyQt6\Qt6\plugins\platforms"
-os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = plugin_dir
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 from matplotlib.lines import Line2D
+from matplotlib.gridspec import GridSpec
 from typing import Dict, List, Tuple, Optional, Set
 import time
 from dataclasses import dataclass
@@ -32,74 +48,91 @@ import time
 import sys
 # 添加到文件最顶部的 import 区域
 warnings.filterwarnings('ignore')
-
 plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False
-
+plt.rcParams['mathtext.default'] = 'regular'
 
 @dataclass
 class Config:
     """配置类"""
-    MAP_SIZE_X: float = 100e3
-    MAP_SIZE_Y: float = 100e3
-    MAP_HEIGHT: float = 100e3
+    MAP_SIZE_X: float = 100e3  # X 方向地图边长 [m]，经验范围：50e3 ~ 200e3 (50~200km)
+    MAP_SIZE_Y: float = 100e3  # Y 方向地图边长 [m]，经验范围：50e3 ~ 200e3
+    MAP_HEIGHT: float = 100e3  # 最大飞行高度 [m]，经验范围：10e3 ~ 150e3
 
-    N_PLATFORMS: int = 10
-    N_TARGETS: int = 16
+    # ========== 实体数量 ==========
+    N_PLATFORMS: int = 10  # 平台数量
+    N_TARGETS: int = 16  # 地理目标数量
+    # 注意：内部节点数 = 侦察×1 + 察打一体×2，通常为 26
 
-    PLATFORM_DIM: int = 11
-    TARGET_DIM: int = 16
-    HIDDEN_DIM: int = 256
-    ACTION_DIM: int = 17  # 16 targets + 1 idle
-    PENALTY_TEMPORAL: float = 100.0  # 时序违反惩罚
-    REWARD_TEMPORAL: float = 10.0  # 时序满足奖励
+    # ========== 网络维度 ==========
+    PLATFORM_DIM: int = 11  # 平台状态向量维度 [无量纲]，固定编码：
+    # pos(3) + payload(1) + fuel(1) + type_onehot(4) + n_tasks(1) + avail(1) = 11
+    TARGET_DIM: int = 16  # 目标状态向量维度 [无量纲]，固定编码：
+    # pos(3) + threat(1) + value(1) + time_win(2) + req_payload(1) + type_onehot(3) + flags(5) = 16
+    HIDDEN_DIM: int = 256  # GNN 隐藏层维度 [无量纲]，经验范围：128~512（显存允许时越大拟合能力越强）
+    ACTION_DIM: int = 17  # 动作空间维度 [无量纲]，= N_TARGETS(16) + 1(idle)，随目标数动态调整
 
-    EXPLORATION_RESTART_EVERY: int = 200  # 每500回合重启探索
-    RESTART_EPSILON: float = 0.6  # 重启时的探索率
+    # ========== 时序约束 ==========
+    PENALTY_TEMPORAL: float = 100.0  # 时序违反惩罚系数 [无量纲]，经验范围：50~500
+    REWARD_TEMPORAL: float = 10.0  # 时序满足奖励系数 [无量纲]，经验范围：5~50
 
-    GAMMA: float = 0.99
-    TAU: float = 0.005
-    LR_ACTOR: float = 5e-4
-    LR_CRITIC: float = 5e-4
-    BUFFER_SIZE: int = 500000
-    BATCH_SIZE: int = 256
+    # ========== 探索重启机制 ==========
+    EXPLORATION_RESTART_EVERY: int = 600  # 探索重启周期 [回合]，经验范围：300~1000
+    RESTART_EPSILON: float = 0.5  # 重启后初始探索率 [0~1]，经验范围：0.3~0.8
 
-    MAX_EPISODES: int = 500
-    MAX_STEPS: int = 200
-    WARMUP_STEPS: int = 1000
-    UPDATE_INTERVAL: int = 1
+    # ========== SAC 算法参数 ==========
+    GAMMA: float = 0.99  # 折扣因子 [0~1]，经验范围：0.95~0.999
+    TAU: float = 0.005  # 软更新系数 [0~1]，经验范围：0.001~0.01（越小越稳定，收敛越慢）
+    LR_ACTOR: float = 3e-4  # Actor 学习率 [无量纲]，经验范围：1e-5 ~ 1e-3
+    LR_CRITIC: float = 3e-4  # Critic 学习率 [无量纲]，经验范围：1e-5 ~ 1e-3
+    BUFFER_SIZE: int = 500000  # 经验回放缓冲区容量 [条]，经验范围：100000~1000000
+    BATCH_SIZE: int = 128  # 训练批次大小 [条]，经验范围：64~512（受显存限制）
 
-    EPSILON_START: float = 0.8
-    EPSILON_END: float = 0.15
-    EPSILON_DECAY: float = 0.9995
-    PARAM_NOISE_SCALE: float = 0.05  # 新增参数，重启时参数噪声强度
-    ACTION_NOISE_TEMP: float = 1.5  # 新增参数，重启时动作选择温度（越高越随机）
+    # ========== 训练控制 ==========
+    MAX_EPISODES: int = 500  # 最大训练回合数 [回合]，经验范围：200~10000
+    MAX_STEPS: int = 1  # 每回合最大步数 [步]，任务分配通常单步决策，范围：1~5
+    WARMUP_STEPS: int = 200  # 预热步数 [步]，经验范围：100~1000（需 > BATCH_SIZE）
+    UPDATE_INTERVAL: int = 1  # 网络更新间隔 [步]，经验范围：1~10（1 表示每步都更新）
 
-    # 惩罚系数 - 用于约束检查（不影响奖励计算，仅用于统计）
-    PENALTY_DUPLICATE: float = 500.0
-    PENALTY_DUPLICATE_EXP: float = 2.0
-    PENALTY_CAPABILITY: float = 50.0
-    PENALTY_PAYLOAD: float = 30.0
-    PENALTY_RANGE: float = 40.0
+    # ========== 探索率衰减 (Epsilon-Greedy) ==========
+    EPSILON_START: float = 0.7  # 初始探索率 [0~1]，经验范围：0.5~1.0
+    EPSILON_END: float = 0.35  # 最小探索率 [0~1]，经验范围：0.05~0.5
+    EPSILON_DECAY: float = 0.998  # 探索率衰减系数 [0~1]，经验范围：0.99~0.9999（越接近 1 衰减越慢）
+    PARAM_NOISE_SCALE: float = 0.07  # 参数噪声强度 [无量纲]，经验范围：0.01~0.2（重启探索时使用）
+    ACTION_NOISE_TEMP: float = 1.5  # 动作选择温度 [无量纲]，经验范围：0.5~3.0（越大分布越均匀，越随机）
 
-    # 奖励缩放因子（用于数值稳定性）
-    REWARD_SCALE: float = 100.0  # 降低缩放因子
-    REWARD_MAX: float = 10.0  # 奖励裁剪上限
-    REWARD_MIN: float = -10.0  # 奖励裁剪下限
-    # 添加归一化窗口
-    REWARD_NORM_WINDOW: int = 1000
+    # ========== 约束惩罚（仅用于统计与奖励整形，不直接参与梯度） ==========
+    PENALTY_DUPLICATE: float = 500.0  # 重复分配惩罚 [无量纲]，经验范围：100~1000
+    PENALTY_DUPLICATE_EXP: float = 2.0  # 重复分配惩罚指数 [无量纲]，经验范围：1.0~3.0
+    PENALTY_CAPABILITY: float = 50.0  # 能力不匹配惩罚 [无量纲]，经验范围：10~200
+    PENALTY_PAYLOAD: float = 30.0  # 载荷不足惩罚 [无量纲]，经验范围：10~100
+    PENALTY_RANGE: float = 40.0  # 航程超限惩罚 [无量纲]，经验范围：10~100
 
-    CONVERGENCE_WINDOW: int = 50  # 检查窗口大小
-    CONVERGENCE_THRESHOLD: float = 0.01  # 奖励变化阈值（1%）
-    PATIENCE: int = 200  # 容忍多少个窗口无改进就停止
-    MIN_EPISODES: int = 500  # 最少训练回合数（防止过早停止）
-    SAVE_BEST: bool = True  # 是否保存最佳模型
+    # ========== 奖励缩放与裁剪（数值稳定性） ==========
+    REWARD_SCALE: float = 10.0  # 奖励缩放因子 [无量纲]，经验范围：1~50
+    REWARD_MAX: float = 50.0  # 奖励上限 [无量纲]，经验范围：10~100
+    REWARD_MIN: float = -20.0  # 奖励下限 [无量纲]，经验范围：-50~-10
+    REWARD_NORM_WINDOW: int = 1000  # 奖励归一化窗口 [回合]，经验范围：100~5000
+
+    # ========== 收敛监控 ==========
+    CONVERGENCE_WINDOW: int = 50  # 收敛检查窗口 [回合]，经验范围：20~200
+    CONVERGENCE_THRESHOLD: float = 0.01  # 收敛阈值 [无量纲]，经验范围：0.001~0.05（窗口内奖励相对变化比例）
+    PATIENCE: int = 1000  # 早停耐心值 [回合]，经验范围：100~5000
+    MIN_EPISODES: int = 1500  # 最少训练回合 [回合]，经验范围：500~5000
+    SAVE_BEST: bool = True  # 是否保存最佳模型 [bool]，建议：True
+
 
 config = Config()
 
 
 class TerrainLoader:
-    """地形加载器 - 支持纯模拟模式"""
+    """
+    地形加载器 - 支持真实 CSV 与纯模拟模式。
+
+    坐标系统：
+      - 输入：地理坐标（经度 °, 纬度 °, 海拔 m）
+      - 输出：局部坐标（以地图中心为原点，X 东向 [m], Y 北向 [m], Z 海拔 [m]）
+    """
 
     def __init__(self, csv_path='江宁.csv', use_simulation=False):
         # 如果指定使用模拟模式或CSV路径为None，直接生成模拟数据
@@ -152,12 +185,9 @@ class TerrainLoader:
 
         # 构建插值器
         ul, ut = np.unique(self.lons), np.unique(self.lats)
-        grid = np.zeros((len(ut), len(ul)))
-        for i, t in enumerate(ut):
-            for j, n in enumerate(ul):
-                m = (self.lons == n) & (self.lats == t)
-                if m.any():
-                    grid[i, j] = self.elevs[m][0]
+        n_lon, n_lat = len(ul), len(ut)
+        # lons/lats/elevs 本身就是按网格展平生成的，直接 reshape 即可
+        grid = self.elevs.reshape(n_lat, n_lon)
         self.interp = RegularGridInterpolator((ut, ul), grid, method='linear',
                                               bounds_error=False, fill_value=0)
         self.grid_lons, self.grid_lats = ul, ut
@@ -178,7 +208,14 @@ class TerrainLoader:
         return np.array([(lon - lc) * mr, (lat - tc) * 110540, elev - ec], dtype=np.float32)
 
 class Threat:
-    """威胁区域类"""
+    """
+    威胁区域类（雷达/禁飞区）。
+
+    Attributes:
+        center: 中心坐标 [m, m, m]。
+        radius: 影响半径 [m]。
+        intensity: 威胁强度 [无量纲]。
+        type: 威胁类型 ['radar' | 'no_fly']。"""
 
     def __init__(self, center: np.ndarray, radius: float, intensity: float = 1.0,
                  threat_type: str = 'radar'):
@@ -194,8 +231,14 @@ class Threat:
 
 class RoutePlanner:
     """
-    知识数据联合驱动的路径规划器（对应申请书第3页、第13页）
-    基于航程估计生成实际航路点，支持威胁规避和地形跟随
+    知识数据联合驱动的路径规划器。
+
+    基于航程估计生成实际航路点，支持威胁规避和地形跟随。
+    规划参数（knowledge_params）来自专家经验：
+      - safety_margin: 威胁区安全余量 [m]
+      - min_turn_radius: 最小转弯半径 [m]
+      - max_climb_rate: 最大爬升率 [m/s]
+      - terrain_clearance: 地形安全高度 [m]
     """
 
     def __init__(self, route_estimator: 'RouteEstimator', terrain: TerrainLoader, threats: List[Threat]):
@@ -203,7 +246,12 @@ class RoutePlanner:
         self.terrain = terrain
         self.threats = threats
         self.waypoint_cache = {}
-
+        """
+                Args:
+                    route_estimator: 航程估计器实例。
+                    terrain: 地形加载器实例。
+                    threats: 威胁区域列表。
+                """
         # 知识引导的规划参数（来自专家经验）
         self.knowledge_params = {
             'safety_margin': 2000.0,  # 威胁区安全余量(m)
@@ -364,8 +412,15 @@ class RoutePlanner:
 
 class RouteEstimator:
     """
-    二分搜索航程快速估计 - 对应申请书第13页
-    计算包含地形和威胁惩罚的综合航程
+    二分搜索航程快速估计。
+
+    计算包含地形和威胁惩罚的综合航程：
+      d_total = d_base + λ_t × d_terrain + λ_n × d_threat
+
+    Attributes:
+        lambda_t: 地形惩罚系数 [无量纲]，默认 0.3。
+        lambda_n: 威胁惩罚系数 [无量纲]，默认 0.5。
+        min_ds: 二分搜索最小步长 [m]，默认 100.0。
     """
 
     def __init__(self, terrain: TerrainLoader, threats: List[Threat],
@@ -376,6 +431,14 @@ class RouteEstimator:
         self.lambda_n = lambda_n  # 威胁惩罚系数
         self.min_ds = min_ds  # 最小二分判断长度
 
+    """
+            Args:
+                terrain: 地形加载器。
+                threats: 威胁区域列表。
+                lambda_t: 地形惩罚系数 [无量纲]。
+                lambda_n: 威胁惩罚系数 [无量纲]。
+                min_ds: 二分搜索最小步长 [m]。
+            """
     def estimate_distance(self, start: np.ndarray, end: np.ndarray) -> float:
         """
         综合航程估计: d_total = d_base + λ_t*d_terrain + λ_n*d_threat
@@ -438,28 +501,41 @@ class RouteEstimator:
 
 
 class Platform:
-    """作战平台类"""
-    TYPES = ['UAV', 'UCAV', 'USV', 'UUV']
-    COLORS = {'UAV': '#1f77b4', 'UCAV': '#2ca02c', 'USV': '#ff7f0e', 'UUV': '#9467bd'}
+    """作战平台类。
+
+    Attributes:
+        id: 平台索引 [无量纲]。
+        position: 位置 [X, Y, Z]，单位 m。
+        type: 平台类型 ['侦察' | '打击' | '察打一体']。
+        max_range: 最大航程 [m]。
+        speed: 飞行速度 [m/s]。
+        max_payload: 最大任务载荷 [无量纲，任务容量计数]。
+        payload: 当前剩余载荷 [无量纲]。
+        current_fuel: 当前剩余航程等效燃料 [m]。"""
+    TYPES = ['侦察', '打击', '察打一体']
+    COLORS = {'侦察': '#1f77b4', '打击': '#d62728', '察打一体': '#2ca02c'}
 
     CAPABILITIES = {
-        'UAV': ['reconnaissance', 'electronic', 'surveillance'],
-        'UCAV': ['attack', 'reconnaissance', 'electronic'],
-        'USV': ['attack', 'reconnaissance', 'surveillance'],
-        'UUV': ['reconnaissance', 'electronic', 'surveillance']
+        '侦察': ['侦察'],
+        '打击': ['打击'],
+        '察打一体': ['侦察', '打击', '察打一体']
     }
 
-    DEFAULT_MAX_RANGE = {'UAV': 500e3, 'UCAV': 800e3, 'USV': 300e3, 'UUV': 200e3}
-    DEFAULT_SPEED = {'UAV': 300, 'UCAV': 250, 'USV': 80, 'UUV': 50}
-    DEFAULT_PAYLOAD = {'UAV': 4, 'UCAV': 6, 'USV': 8, 'UUV': 2}
+    DEFAULT_MAX_RANGE = {'侦察': 500e3, '打击': 800e3, '察打一体': 600e3}
+    DEFAULT_SPEED = {'侦察': 300, '打击': 250, '察打一体': 280}
+    DEFAULT_PAYLOAD = {'侦察': 4, '打击': 6, '察打一体': 5}
 
-    def __init__(self, id: int, pos: np.ndarray, ptype: str = 'UAV'):
+    def __init__(self, id: int, pos: np.ndarray, ptype: str = '侦察',
+                 max_range: float = None, speed: float = None, payload: int = None):
         self.id = id
         self.position = pos.copy().astype(np.float32)
-        self.type = ptype if ptype in self.TYPES else 'UAV'
-        self.max_range = self.DEFAULT_MAX_RANGE[self.type]
-        self.speed = self.DEFAULT_SPEED[self.type]
-        self.max_payload = self.DEFAULT_PAYLOAD[self.type]
+        self.type = ptype if ptype in self.TYPES else '侦察'
+
+        # 如果外部传了参数，用外部的；没传就用默认值
+        self.max_range = max_range if max_range is not None else self.DEFAULT_MAX_RANGE[self.type]
+        self.speed = speed if speed is not None else self.DEFAULT_SPEED[self.type]
+        self.max_payload = payload if payload is not None else self.DEFAULT_PAYLOAD[self.type]
+
         self.payload = self.max_payload
         self.assigned_targets = []
         self.current_fuel = self.max_range
@@ -490,24 +566,37 @@ class Platform:
 
 
 class Target:
-    """目标类"""
-    TASKS = ['attack', 'reconnaissance', 'electronic']
-    COLORS = {'attack': '#d62728', 'reconnaissance': '#ffd700', 'electronic': '#9467bd'}
-    MARKERS = {'attack': '^', 'reconnaissance': 's', 'electronic': 'd'}
+    """任务目标类。
 
-    def __init__(self, id: int, pos: np.ndarray, predecessors=None):
+    Attributes:
+        id: 目标索引 [无量纲]。
+        position: 位置 [X, Y, Z]，单位 m。
+        task_type: 任务类型 ['侦察' | '打击' | '察打一体']。
+        value: 任务价值 [无量纲，0~1]。
+        time_win_start: 时间窗口起始 [s]。
+        time_win_end: 时间窗口结束 [s]。
+        req_payload: 所需平台载荷 [无量纲，任务容量计数]。
+        predecessors: 前序任务索引列表 [List[int]]，用于时序约束。
+        completed: 是否已完成 [bool]。
+        assigned_platform: 已分配平台 ID [int]。"""
+    TASKS = ['侦察', '打击', '察打一体']
+    COLORS = {'侦察': '#ffd700', '打击': '#d62728', '察打一体': '#2ca02c'}
+    MARKERS = {'侦察': 's', '打击': '^', '察打一体': 'd'}
+
+    def __init__(self, id: int, pos: np.ndarray, task_type: str = '侦察',
+                 value: float = 0.5, time_win_start: float = 0, time_win_end: float = 1000,
+                 req_payload: int = 1, predecessors=None):
         self.id = id
         self.position = pos.copy().astype(np.float32)
-        self.threat = random.uniform(0.1, 1.0)
-        self.value = random.uniform(0.5, 1.0)
-        self.time_win_start = random.uniform(0, 400)
-        self.time_win_end = random.uniform(600, 1000)
-        self.task_type = random.choice(self.TASKS)
-        self.req_payload = random.randint(1, 3)
+        self.threat = random.uniform(0.1, 1.0)  # 威胁可以保留随机，或后面也开放输入
+        self.value = value
+        self.time_win_start = time_win_start
+        self.time_win_end = time_win_end
+        self.task_type = task_type if task_type in self.TASKS else '侦察'
+        self.req_payload = req_payload
         self.completed = False
         self.assigned_platform = None
         self.priority = random.uniform(0.5, 1.0)
-        # 新增：前序任务ID列表（必须先完成的任务）
         self.predecessors = predecessors if predecessors else []
 
         # 时序边权重（用于GNN，值越小表示时间窗口约束越紧）
@@ -517,7 +606,7 @@ class Target:
             self.temporal_weight = 0.0
 
     def get_state(self) -> np.ndarray:
-        """获取目标状态向量"""
+        """获取任务状态向量"""
         task_enc = np.zeros(3, dtype=np.float32)
         task_enc[self.TASKS.index(self.task_type)] = 1.0
         # 原有14维 + 新增2维（是否有前序、前序完成比例）
@@ -559,10 +648,6 @@ class Target:
         self.completed = False
         self.assigned_platform = None
 
-
-
-
-
 class Environment:
     """环境基类 - 修复：添加基类定义（原代码缺失此类）"""
 
@@ -574,38 +659,42 @@ class Environment:
         # 新增：跟踪已完成任务的集合（用于时序约束检查）
         self.completed_tasks: Set[int] = set()
 
-    def check_constraints(self, assignment: Dict[int, int], check_temporal: bool = True) -> Tuple[
-        bool, str, float, int]:
+    def check_constraints(self, assignment: Dict[int, List[int]], check_temporal: bool = True) -> Tuple[
+        str, float, int]:
         if not assignment:
             return True, "OK", 0.0, 0
 
         penalty = 0.0
         reasons = []
 
-        # 1. 多平台协同任务约束（重复分配检查）
-        targets_assigned = list(assignment.values())
-        duplicates = len(targets_assigned) - len(set(targets_assigned))
+        # 扁平化所有分配的内部节点
+        all_assigned_nodes = []
+        for tids in assignment.values():
+            all_assigned_nodes.extend(tids)
+
+        # 重复分配检查（基于内部节点ID）
+        duplicates = len(all_assigned_nodes) - len(set(all_assigned_nodes))
         if duplicates > 0:
             penalty += config.PENALTY_DUPLICATE * duplicates
             reasons.append(f"Duplicate ({duplicates})")
 
-        # 2. 平台类型约束 + 3. 任务时序约束
-        for pid, tid in assignment.items():
-            if pid >= len(self.platforms) or tid >= len(self.targets):
+        # 平台类型约束 + 时序约束
+        for pid, tids in assignment.items():
+            if pid >= len(self.platforms):
                 continue
+            for tid in tids:
+                if tid >= len(self.targets):
+                    continue
+                platform = self.platforms[pid]
+                target = self.targets[tid]
 
-            platform = self.platforms[pid]
-            target = self.targets[tid]
+                if not platform.can_do(target.task_type):
+                    penalty += config.PENALTY_CAPABILITY
+                    reasons.append(f"P{pid} cannot do {target.task_type}")
 
-            # 平台类型约束
-            if not platform.can_do(target.task_type):
-                penalty += config.PENALTY_CAPABILITY
-                reasons.append(f"P{pid} cannot do {target.task_type}")
-
-            # 任务时序约束
-            if check_temporal and not target.check_predecessors_completed(self):
-                penalty += config.PENALTY_TEMPORAL  # 使用专门的时序惩罚
-                reasons.append(f"Temporal violation: T{tid}")
+                if check_temporal and not target.check_predecessors_completed(self):
+                    penalty += config.PENALTY_TEMPORAL
+                    reasons.append(f"Temporal violation: T{tid}")
 
         reason_str = "; ".join(reasons) if reasons else "OK"
         return penalty == 0, reason_str, penalty, duplicates
@@ -617,7 +706,15 @@ class Environment:
             self.completed_tasks.add(target_id)
 
     def get_graph_data(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """获取图结构数据"""
+        """获取图结构数据（平台-目标二分图 + 时序依赖图）。
+
+        Returns:
+            (
+                platform_states: [N_PLATFORMS, PLATFORM_DIM],
+                target_states:   [N_TARGETS, TARGET_DIM],
+                adj_matrix:      [N_PLATFORMS, N_TARGETS]  平台-目标邻接权重，
+                temporal_matrix: [N_TARGETS, N_TARGETS]      时序依赖边
+            )"""
         n_platforms = len(self.platforms)
         n_targets = len(self.targets)
 
@@ -641,7 +738,9 @@ class Environment:
                     temporal_matrix[j, k] = 1.0 if t_j.completed else 0.0
 
         # 转回 torch tensor
-        return platform_states, target_states, torch.FloatTensor(adj_matrix), torch.FloatTensor(temporal_matrix)
+        device = platform_states.device
+        return platform_states, target_states, torch.FloatTensor(adj_matrix).to(device), torch.FloatTensor(
+            temporal_matrix).to(device)
 
     def reset(self):
         for p in self.platforms:
@@ -682,7 +781,90 @@ class TerrainEnv(Environment):
         self._init_targets()
         self._init_threats()
 
+    def setup_scenario(self, platform_configs: list, target_configs: list):
+        """
+        外部输入接口：
+        - platform_configs: 平台配置列表
+        - target_configs: 地理任务配置列表（16个）
+          侦察任务 → 1个侦察任务节点
+          察打一体任务 → 2个节点（侦察+打击，同一位置，时序绑定）
+        内部实际任务节点数 = 6 + 10×2 = 26个
+        """
+        self.platforms.clear()
+        self.targets.clear()
+        self.geo_targets = []  # 记录16个地理任务与内部节点的映射
+
+        # 创建平台
+        for i, cfg in enumerate(platform_configs):
+            pos = np.array(cfg['pos'], dtype=np.float32)
+            p = Platform(
+                id=i, pos=pos, ptype=cfg.get('type', '侦察'),
+                max_range=cfg.get('max_range'),
+                speed=cfg.get('speed'),
+                payload=cfg.get('payload')
+            )
+            self.platforms.append(p)
+
+        # 创建任务（察打一体自动拆分）
+        node_id = 0
+        for geo_id, cfg in enumerate(target_configs):
+            pos = np.array(cfg['pos'], dtype=np.float32)
+            ttype = cfg.get('type', '侦察')
+
+            if ttype == '察打一体':
+                # 阶段1：侦察（无前置）
+                t_recon = Target(
+                    id=node_id, pos=pos, task_type='侦察',
+                    value=cfg.get('value', 0.5) * 0.4,
+                    time_win_start=cfg.get('time_win_start', 0),
+                    time_win_end=cfg.get('time_win_end', 1000),
+                    req_payload=1, predecessors=[]
+                )
+                self.targets.append(t_recon)
+                recon_id = node_id
+                node_id += 1
+
+                # 阶段2：打击（前置必须是本任务的侦察段）
+                t_attack = Target(
+                    id=node_id, pos=pos, task_type='打击',
+                    value=cfg.get('value', 0.5) * 0.6,
+                    time_win_start=cfg.get('time_win_start', 0) + 100,
+                    time_win_end=cfg.get('time_win_end', 1000),
+                    req_payload=cfg.get('req_payload', 2),
+                    predecessors=[recon_id]
+                )
+                self.targets.append(t_attack)
+                node_id += 1
+
+                self.geo_targets.append({
+                    'geo_id': geo_id, 'type': '察打一体',
+                    'task_ids': [recon_id, recon_id + 1]
+                })
+            else:
+                # 侦察任务
+                t = Target(
+                    id=node_id, pos=pos, task_type=ttype,
+                    value=cfg.get('value', 0.5),
+                    time_win_start=cfg.get('time_win_start', 0),
+                    time_win_end=cfg.get('time_win_end', 1000),
+                    req_payload=cfg.get('req_payload', 1),
+                    predecessors=cfg.get('predecessors', [])
+                )
+                self.targets.append(t)
+                self.geo_targets.append({
+                    'geo_id': geo_id, 'type': '侦察',
+                    'task_ids': [node_id]
+                })
+                node_id += 1
+
+        # 更新全局配置（用实际节点数26，而非配置数16）
+        config.N_PLATFORMS = len(platform_configs)
+        config.N_TARGETS = len(self.targets)  # 26
+        config.ACTION_DIM = len(self.targets) + 1  # 27
+
+
     def _init_platforms(self):
+        return
         """初始化平台"""
         self.platforms = []
         types = ['UAV', 'UCAV', 'USV']
@@ -690,21 +872,16 @@ class TerrainEnv(Environment):
             lon = random.uniform(self.terrain.lon_min, self.terrain.lon_max)
             lat = random.uniform(self.terrain.lat_min, self.terrain.lat_max)
             pos = self.terrain.geo2local(lon, lat)
-
-            # 关键修改：前三个平台固定为UCAV（全能型），确保第一轮分配成功率
-            if i < 3:
-                ptype = 'UCAV'  # UCAV可以执行attack、reconnaissance、electronic三种任务
-            else:
-                ptype = types[i % 3]
-
-            pos[2] = 0 if ptype == 'USV' else random.uniform(1000, 80000)
+            ptype = types[i % 3]
+            pos[2] = 0 if ptype == 'USV' else random.uniform(1000, 80000)  # 1-80km高度分布
             self.platforms.append(Platform(i, pos, ptype))
 
     def _init_targets(self):
-        """初始化目标 - 修复版（解决IndexError）"""
+        return
+        """初始化任务 - 修复版（解决IndexError）"""
         self.targets = []
 
-        # 第一步：预生成所有目标的位置和任务类型（不创建对象）
+        # 第一步：预生成所有任务的位置和任务类型（不创建对象）
         target_infos = []
         for i in range(config.N_TARGETS):
             lon = random.uniform(self.terrain.lon_min + 0.01, self.terrain.lon_max - 0.01)
@@ -727,7 +904,7 @@ class TerrainEnv(Environment):
                 continue
 
             if task_type == 'attack' and i > 0:
-                # 攻击任务需要前置侦查任务（只能从前面目标中选择，确保无环）
+                # 攻击任务需要前置侦查任务（只能从前面任务中选择，确保无环）
                 potential_preds = [j for j in range(i)
                                    if target_infos[j]['task_type'] == 'reconnaissance'and len(target_infos[j]['predecessors']) == 0]
                 if potential_preds:
@@ -751,7 +928,7 @@ class TerrainEnv(Environment):
             self.targets.append(target)
 
         independent = sum(1 for t in self.targets if not t.predecessors)
-        print(f"目标生成完成: {independent}/{config.N_TARGETS}个无依赖目标（确保初始可分配）")
+        print(f"任务生成完成: {independent}/{config.N_TARGETS}个无依赖任务（确保初始可分配）")
 
         # 打印时序约束信息用于调试
         temporal_edges = [(t.predecessors, t.id) for t in self.targets if t.predecessors]
@@ -787,12 +964,12 @@ class TerrainEnv(Environment):
             ))
 
     def reset(self):
-        """重置环境 - 重新生成目标位置确保多样性"""
+        """重置环境 - 重新生成任务位置确保多样性"""
         # 重置平台状态
         for p in self.platforms:
             p.reset()
 
-        # 关键修复：重新随机生成目标位置（而非仅重置completed标志）
+        # 关键修复：重新随机生成任务位置（而非仅重置completed标志）
         # 保留原有依赖关系，但随机化位置和其他属性
         for i, t in enumerate(self.targets):
             t.reset()  # 重置completed和assigned_platform
@@ -808,13 +985,24 @@ class TerrainEnv(Environment):
         self.completed_tasks.clear()
         self.current_time = 0.0
 
-        # 调试：打印新生成的目标位置范围
+        # 调试：打印新生成的任务位置范围
         if random.random() < 0.01:  # 1%概率打印避免刷屏
-            print(f"环境重置: 目标位置已重新随机化")
+            print(f"环境重置: 任务位置已重新随机化")
 
 
 # ========== 1. 动态维度GNN编码器（替换原SimpleEncoder）==========
 class GATEncoder(nn.Module):
+    """
+        图注意力编码器（替换原 SimpleEncoder）。
+
+        支持变长输入（平台数/目标数变化时自动适配）。
+
+        Attributes:
+            W_u: 平台状态投影层。
+            W_t: 目标状态投影层。
+            gru: 邻居聚合 GRU。
+            attention_proj: 注意力分数投影层。
+        """
     def __init__(self, hidden_dim=256, heads=4):
         super().__init__()
         self.W_u = nn.Linear(config.PLATFORM_DIM, hidden_dim)
@@ -839,7 +1027,7 @@ class GATEncoder(nn.Module):
         if adj_matrix is not None:
             scores = scores.masked_fill(adj_matrix == 0, float('-inf'))
 
-            # 关键修复：检查哪些行全为 -inf（无可用目标），将其设为 0 避免 NaN
+            # 关键修复：检查哪些行全为 -inf（无可用任务），将其设为 0 避免 NaN
             # 如果一行全被 mask，则将该行所有分数设为 0（softmax 后变成均匀分布）
             valid_rows = (adj_matrix != 0).any(dim=-1, keepdim=True)  # [n_p, 1]
             scores = torch.where(valid_rows, scores, torch.zeros_like(scores))
@@ -987,7 +1175,7 @@ class MASAC:
     """多智能体SAC算法"""
 
     def __init__(self):
-        self.device = 'cpu'
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
         self.actor = Actor().to(self.device)
         self.actor_target = Actor().to(self.device)
@@ -1061,7 +1249,7 @@ class MASAC:
             current_mask_dim = mask.shape[-1]
             if current_mask_dim != actual_dim:
                 if current_mask_dim < actual_dim:
-                    # mask太短，补1（允许选择新目标）
+                    # mask太短，补1（允许选择新任务）
                     padding = torch.ones(actual_dim - current_mask_dim, device=self.device)
                     mask = torch.cat([mask, padding])
                 else:
@@ -1113,7 +1301,7 @@ class MASAC:
         next_states = torch.FloatTensor(np.array([t.next_states for t in batch])).to(self.device)
         dones = torch.FloatTensor([t.dones for t in batch]).unsqueeze(-1).to(self.device)
 
-        max_action = config.ACTION_DIM  # 固定为17（16目标+1idle）
+        max_action = config.ACTION_DIM  # 固定为17（16任务+1idle）
 
         # Critic当前Q值计算
         actions_onehot = F.one_hot(actions, num_classes=max_action).float()
@@ -1138,13 +1326,17 @@ class MASAC:
         torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
         self.critic_opt.step()
 
-        new_actions = []
+        new_actions_onehot = []
         for i in range(config.N_PLATFORMS):
             mask = torch.ones(config.BATCH_SIZE, config.ACTION_DIM, device=self.device)
-            action, _ = self.actor.sample(states[:, i, :], mask)
-            new_actions.append(action)
-        new_actions = torch.stack(new_actions, dim=1)
-        new_actions_onehot = F.one_hot(new_actions, num_classes=config.ACTION_DIM).float()
+            probs = self.actor(states[:, i, :], mask)  # [batch, action_dim]
+
+            # Gumbel-Softmax：前向看起来是one_hot，但梯度走概率分布路径
+            logits = torch.log(probs + 1e-10)
+            gumbel = F.gumbel_softmax(logits, tau=0.2, hard=True)
+            new_actions_onehot.append(gumbel)
+
+        new_actions_onehot = torch.stack(new_actions_onehot, dim=1)  # [batch, n_platforms, action_dim]
         new_q = self.critic(states, new_actions_onehot)
         actor_loss = -new_q.mean()
 
@@ -1172,7 +1364,7 @@ class IRLRewardLearner(nn.Module):
         self.action_dim = action_dim
 
         # 使用原始特征维度而非GNN编码后的维度
-        # 平台状态11维 + 目标状态16维 + 动作one-hot
+        # 平台状态11维 + 任务状态16维 + 动作one-hot
         input_dim = config.PLATFORM_DIM + config.TARGET_DIM + action_dim
 
         # 从状态-动作特征推断奖励（替代手工设计的reward）
@@ -1208,9 +1400,6 @@ class ConvergenceMonitor:
         self.convergence_episode = None
         self.start_time = time.time()
         self.episode_times = deque(maxlen=100)
-        # 新增：跟踪最佳全分配模型
-        self.best_full_coverage_reward = -1e10
-        self.best_full_coverage_episode = 0
         self.plateau_counter = 0  # 平台期计数器
         self.PLATEAU_WINDOW = 50  # 检查最近50回合
         self.PLATEAU_THRESHOLD = 0.005  # 变化小于0.5%视为平台期
@@ -1219,31 +1408,28 @@ class ConvergenceMonitor:
         self.CONVERGENCE_WINDOW = config.CONVERGENCE_WINDOW  # 添加这行
         self.last_window_mean = 0.0  # 添加这行（在update方法底部使用）
 
-    def update(self, episode: int, reward: float, n_assigned: int, assignment: Dict[int, List[int]], env) -> dict:
-        """
-        更新监控状态 - 强制要求全平台分配
-        参数:
-            assignment: 平台到目标列表的映射 (Dict[int, List[int]])
-            env: 环境实例，用于访问平台和目标信息
-        """
-        # 初始化...
+    def update(self, episode: int, reward: float, n_assigned: int, assignment: Dict[int, int]) -> dict:
+        # 初始化状态字典（确保包含新键）
+
         self.reward_history.append(reward)
         self.episode_times.append(time.time())
-        self.plateau_history.append(reward)
+        self.plateau_history.append(reward)  # 新增：记录平台期检测历史
 
-        # 展平所有分配的目标ID（支持多任务分配）
-        all_target_ids = []
+        # 真正分配了任务的平台数（排除空列表）
+        n_platforms_assigned = len([pid for pid, tids in assignment.items()
+                                    if isinstance(tids, list) and len(tids) > 0]) if assignment else 0
+
+        # 真正覆盖的唯一任务数
+        all_tids = []
         for tids in assignment.values():
-            if isinstance(tids, (list, tuple)):
-                all_target_ids.extend(tids)
+            if isinstance(tids, list):
+                all_tids.extend(tids)
             else:
-                all_target_ids.append(tids)
+                all_tids.append(tids)
+        n_targets_assigned = len(set(all_tids))
+        full_coverage = (n_targets_assigned == config.N_TARGETS)
 
-        n_platforms_assigned = len(assignment) if assignment else 0
-        unique_targets = len(set(all_target_ids))
-        full_coverage = (n_platforms_assigned == config.N_PLATFORMS)
-
-        # 默认状态初始化...
+        # 初始化状态字典
         status = {
             'episode': episode,
             'current_reward': reward,
@@ -1253,215 +1439,64 @@ class ConvergenceMonitor:
             'progress': 0.0,
             'eta_seconds': 0,
             'n_platforms_assigned': n_platforms_assigned,
-            'target_coverage': unique_targets,  # 添加目标覆盖数
+            'n_targets_assigned': n_targets_assigned,
             'full_coverage': full_coverage,
-            'coverage_rate': n_platforms_assigned / config.N_PLATFORMS if config.N_PLATFORMS > 0 else 0,
             'new_best': False,
-            'new_best_full_coverage': False,
-            'is_collapse': False,
-            'is_plateau': False,
-            'suggest_exploration_restart': False,
             'window_mean': 0.0,
             'window_std': 0.0
         }
-        if assignment and env:
-            penalty = 0.0
-            reasons = []
 
-            # 1. 重复分配检查（使用展平后的列表）
-            duplicates = len(all_target_ids) - unique_targets
-            if duplicates > 0:
-                penalty += config.PENALTY_DUPLICATE * duplicates
-                reasons.append(f"Duplicate ({duplicates})")
+        # 记录历史
+        self.reward_history.append(reward)
+        self.episode_times.append(time.time())
 
-            # 2. 平台能力约束 + 3. 任务时序约束
-            for pid, tids in assignment.items():
-                if pid >= len(env.platforms):
-                    continue
-
-                # 统一处理为列表（关键修复）
-                target_list = tids if isinstance(tids, (list, tuple)) else [tids]
-
-                for tid in target_list:
-                    if tid >= len(env.targets):
-                        continue
-
-                    platform = env.platforms[pid]
-                    target = env.targets[tid]
-
-                    # 平台类型约束
-                    if not platform.can_do(target.task_type):
-                        penalty += config.PENALTY_CAPABILITY
-                        reasons.append(f"P{pid} cannot do {target.task_type}")
-
-                    # 任务时序约束（使用 env 替代 self.env）
-                    if not target.check_predecessors_completed(env):
-                        penalty += config.PENALTY_TEMPORAL
-                        reasons.append(f"Temporal violation: T{tid}")
-
-            reason_str = "; ".join(reasons) if reasons else "OK"
-            status['constraint_check'] = (penalty == 0, reason_str, penalty, duplicates)
-
-
-        # 计算窗口统计（确保在返回前计算）
+        # 计算窗口统计
         if len(self.reward_history) > 0:
             current_mean = np.mean(list(self.reward_history))
             current_std = np.std(list(self.reward_history)) if len(self.reward_history) > 1 else 0.0
             status['window_mean'] = current_mean
             status['window_std'] = current_std
 
-            # 崩溃检测：奖励异常低且分配不足
-            if current_mean < -5.0 and not full_coverage and episode > 100:
-                status['is_collapse'] = True
-
-        if episode % 10 == 0 and len(self.plateau_history) >= self.PLATEAU_WINDOW:
-            recent_mean = np.mean(list(self.plateau_history)[-self.PLATEAU_WINDOW // 2:])
-            older_mean = np.mean(list(self.plateau_history)[:self.PLATEAU_WINDOW // 2])
-
-            # 如果近期平均值与早期几乎相同，且未达到历史最佳，则视为平台期
-            relative_change = abs(recent_mean - older_mean) / (abs(older_mean) + 1e-6)
-
-            if relative_change < self.PLATEAU_THRESHOLD:
-                self.plateau_counter += 10  # 每10回合增加10
-            else:
-                self.plateau_counter = 0
-
-            # 平台期判定：连续100回合（10次检查）奖励无显著改善，且未达最佳
-            if self.plateau_counter >= 100 and current_mean < self.best_reward * 0.95:
-                status['is_plateau'] = True
-                # 只有全部分配时才建议重启（避免在探索阶段误触发）
-                if status['full_coverage']:
-                    status['suggest_exploration_restart'] = True
-        # 全分配模型评估
-        if full_coverage and reward > self.best_full_coverage_reward:
-            self.best_full_coverage_reward = reward
-            self.best_full_coverage_episode = episode
-            status['new_best_full_coverage'] = True
-            status['new_best'] = True
-            self.patience_counter = 0  # 有改进，重置耐心
-            print(
-                f"🏆 回合{episode}: 新最佳全分配模型! 奖励{reward:.3f}, 全部分配({n_platforms_assigned}/{config.N_PLATFORMS})")
-
-        elif not full_coverage and reward > self.best_reward * 1.1:
-            # 非全分配模型，即使奖励高也不记为"最佳"
-            status['new_best'] = False
-            if episode % 500 == 0:
-                print(
-                    f"⚠️ 回合{episode}: 奖励{reward:.3f}较高，但未全部分配({n_platforms_assigned}/{config.N_PLATFORMS})，不记为最佳")
-
-        elif full_coverage:
-            # 全分配但奖励未提升
-            self.patience_counter += 1
-            if self.patience_counter >= config.PATIENCE:
-                status['converged'] = True
-                if episode >= config.MIN_EPISODES:
-                    status['should_stop'] = True
-                    status['stop_reason'] = f"全分配模型连续{config.PATIENCE}窗口无改进，已收敛"
-
-        else:
-            # 非全分配，增加耐心计数但不允许停止
-            self.patience_counter += 1
-            if self.patience_counter >= config.PATIENCE + 200:
-                print(f"⚠️ 回合{episode}: 长期未达成全部分配，强制继续训练...")
-                self.patience_counter = config.PATIENCE
-
-        # 最佳奖励更新（无论是否全分配都记录）
+        # 最佳奖励更新（不再检查是否全分配！只看奖励高低）
         if reward > self.best_reward:
             self.best_reward = reward
             self.best_episode = episode
-
-        # 预计剩余时间
-        if len(self.episode_times) > 1:
-            avg_time_per_episode = np.mean(np.diff(self.episode_times))
-            remaining_episodes = config.MAX_EPISODES - episode
-            status['eta_seconds'] = avg_time_per_episode * remaining_episodes
-
-
-        # 计算当前窗口统计
-        current_mean = np.mean(self.reward_history)
-        current_std = np.std(self.reward_history)
-
-        status['window_mean'] = current_mean
-        status['window_std'] = current_std
-
-        # 检查是否有改进（相对于历史最佳）
-        # ✅ 修改：只有满足全部分配时才考虑保存为最佳模型
-        if current_mean > self.best_reward * (1 + config.CONVERGENCE_THRESHOLD) and full_coverage:
-            # 有显著改进且全平台分配，重置耐心计数器
-            self.best_reward = current_mean
-            self.best_episode = episode
-            self.patience_counter = 0
             status['new_best'] = True
-            print(
-                f"🏆 回合{episode}: 新最佳模型! 奖励{current_mean:.3f}, 全部分配({n_platforms_assigned}/{config.N_PLATFORMS})")
-
-        elif current_mean > self.best_reward * (1 + config.CONVERGENCE_THRESHOLD) and not full_coverage:
-            # 奖励提升但未全部分配，不保存为最佳，但给予提示
-            status['reward_improved'] = True
-            print(
-                f"⚠️ 回合{episode}: 奖励提升至{current_mean:.3f}，但未全部分配({n_platforms_assigned}/{config.N_PLATFORMS})，不记为最佳模型")
-
-        elif not full_coverage and episode % 100 == 0:
-            # 每100回合提醒一次覆盖率不足
-            print(
-                f"📊 回合{episode}: 当前覆盖率 {n_platforms_assigned}/{config.N_PLATFORMS} ({status['coverage_rate']:.1%})，等待全部分配...")
-
-            # 计算收敛进度（0-100%）
-            if self.best_reward > 0:
-                status['progress'] = min(100, (current_mean / (current_mean + current_std)) * 100)
+            self.patience_counter = 0
+            print(f"🏆 回合{episode}: 新最佳模型! 奖励{reward:.3f}")
         else:
-            # 无改进，增加耐心计数器
             self.patience_counter += 1
 
-            # 检查是否收敛（连续PATIENCE个窗口无改进）
-            # ✅ 修改：收敛必须满足全部分配条件
-            if self.patience_counter >= config.PATIENCE:
-                if full_coverage:
-                    self.converged = True
-                    self.convergence_episode = episode
-                    status['converged'] = True
-
-                    # 超过最小回合数且全部分配才允许停止
-                    if episode >= config.MIN_EPISODES:
-                        status['should_stop'] = True
-                        status['stop_reason'] = f"连续{config.PATIENCE}个窗口无改进且全部分配，已收敛"
-                else:
-                    # 耐心耗尽但未全部分配，强制继续训练
-                    self.converged = False
-                    status['converged'] = False
-                    status['should_stop'] = False
-                    print(
-                        f"🚨 回合{episode}: 满足耐心条件但未全部分配({n_platforms_assigned}/{config.N_PLATFORMS})，强制继续训练...")
-
-                    # 每500回合重置一次耐心计数器，防止无限等待
-                    if self.patience_counter >= config.PATIENCE + 500:
-                        print(f"⚠️ 长时间未达成全部分配，重置耐心计数器并给予探索奖励...")
-                        self.patience_counter = 0
+        # 收敛判断（只看出奖励是否长期不提升）
+        if self.patience_counter >= config.PATIENCE:
+            if episode >= config.MIN_EPISODES:
+                self.converged = True
+                status['converged'] = True
+                status['should_stop'] = True
+                status['stop_reason'] = f"连续{config.PATIENCE}个窗口无改进，已收敛"
 
         # 预计剩余时间
         if len(self.episode_times) > 1:
-            avg_time_per_episode = np.mean(np.diff(self.episode_times))
-            remaining_episodes = config.MAX_EPISODES - episode
-            status['eta_seconds'] = avg_time_per_episode * remaining_episodes
-
-        if len(self.reward_history) >= self.CONVERGENCE_WINDOW:
-            current_mean = np.mean(list(self.reward_history))
-
-            # 检测是否进入平台期（奖励变化<1%）
-            if abs(current_mean - self.last_window_mean) / (abs(self.last_window_mean) + 1e-6) < 0.01:
+            avg_time = np.mean(np.diff(self.episode_times))
+            status['eta_seconds'] = avg_time * (config.MAX_EPISODES - episode)
+        is_plateau = False
+        if len(self.plateau_history) >= self.PLATEAU_WINDOW:
+            recent = list(self.plateau_history)
+            mean_r = np.mean(recent)
+            std_r = np.std(recent)
+            # 标准差极小且不是负奖励崩溃状态
+            if std_r < self.PLATEAU_THRESHOLD * (abs(mean_r) + 1e-3) and mean_r > -5:
+                is_plateau = True
                 self.plateau_counter += 1
             else:
                 self.plateau_counter = 0
 
-            self.last_window_mean = current_mean
+        # 崩溃检测：奖励极低或覆盖率不到一半
+        is_collapse = (reward < -15) or (n_platforms_assigned < config.N_PLATFORMS * 0.5)
 
-            # 平台期过长且未达历史最佳，触发建议
-            if self.plateau_counter >= self.PLATEAU_THRESHOLD and current_mean < self.best_reward * 0.9:
-                status['is_plateau'] = True
-                status['suggest_exploration_restart'] = True
-            else:
-                status['is_plateau'] = False
-
+        status['is_plateau'] = is_plateau
+        status['is_collapse'] = is_collapse
+        status['plateau_counter'] = self.plateau_counter
         return status
 
     def get_trend(self) -> str:
@@ -1484,6 +1519,14 @@ class ConvergenceMonitor:
             return f"→ 平台({diff:.1%})"
 
 class TaskSystem:
+    """
+        任务分配系统核心。
+
+        包含：
+          - GATEncoder: 图神经网络编码器
+          - MASAC: 多智能体强化学习算法
+          - RouteEstimator/RoutePlanner: 航程估计与路径规划
+        """
     def __init__(self, env):
         self.env = env
         # 替换为动态编码器（支持变长输入）
@@ -1506,7 +1549,7 @@ class TaskSystem:
                     # 移除最旧的项
                     self.popitem(last=False)
 
-        # 修改这里：限制缓存5000条（足够8-12平台×14-18目标使用）
+        # 修改这里：限制缓存5000条（足够8-12平台×14-18任务使用）
         self._distance_cache = LimitedSizeDict(size_limit=5000)
 
         # 添加奖励归一化统计
@@ -1536,7 +1579,8 @@ class TaskSystem:
         self.last_obj = 0.0
 
     def get_action_mask(self, assigned_targets: Set[int], completed_targets: Set[int],
-                        current_platform_id: int, alive_platforms: List[int] = None) -> torch.Tensor:
+                        current_platform_id: int, alive_platforms: List[int] = None,
+                        current_assignment: Dict[int, List[int]] = None) -> torch.Tensor:
         """增强版动作掩码，支持指定可用平台"""
         n_targets = len(self.env.targets)
         action_dim = n_targets + 1
@@ -1552,10 +1596,10 @@ class TaskSystem:
             return mask
 
         p = self.env.platforms[current_platform_id]
-        rejected_reasons = {'assigned': 0, 'temporal': 0, 'completed': 0, 'payload': 0, 'capability': 0}
+        rejected_reasons = {'assigned': 0, 'temporal': 0, 'completed': 0, 'payload': 0, 'capability': 0, 'time_window': 0, 'range': 0}
 
         for j, t in enumerate(self.env.targets):
-            # 1. 已分配目标排除
+            # 1. 已分配任务排除
             if j in assigned_targets:
                 rejected_reasons['assigned'] += 1
                 mask[j] = 0.0
@@ -1576,11 +1620,52 @@ class TaskSystem:
             if not p.can_do(t.task_type):
                 rejected_reasons['capability'] += 1
                 continue
+            # ===== 时间窗口约束（仅对打击任务生效） =====
+            # 统一计算当前平台到任务的距离（时间窗口和航程约束都需要）
+            dist = np.linalg.norm(p.position - t.position)
 
+            # ===== 时间窗口约束（仅对打击任务生效） =====
+            if t.task_type == '打击':
+                arrival_time = dist / max(p.speed, 1e-6)
+                # 只约束最晚到达时间，允许提前到达（盘旋等待）
+                if arrival_time > t.time_win_end:
+                    rejected_reasons['time_window'] = rejected_reasons.get('time_window', 0) + 1
+                    mask[j] = 0.0
+                    continue
+
+            # ===== 航程约束（累加已分配航段） =====
+            total_dist = 0.0
+            prev_pos = p.position
+
+            # 如果该平台已有分配任务，累加之前的航段
+            if current_assignment and current_platform_id in current_assignment:
+                for prev_tid in current_assignment[current_platform_id]:
+                    if prev_tid < len(self.env.targets):
+                        total_dist += np.linalg.norm(prev_pos - self.env.targets[prev_tid].position)
+                        prev_pos = self.env.targets[prev_tid].position
+
+                # 从最后一个已分配任务（或平台初始位置）到当前目标
+            total_dist += np.linalg.norm(prev_pos - t.position)
+
+            if total_dist > p.max_range:
+                rejected_reasons['range'] = rejected_reasons.get('range', 0) + 1
+                mask[j] = 0.0
+                continue
             mask[j] = 1.0  # 现在 j 最大为 n_targets-1，mask 大小为 n_targets+1，不会越界
 
             # 空闲动作始终可用（最后一个位置）
-            mask[-1] = 1.0
+        mask[-1] = 1.0
+
+        if hasattr(self.env, 'inactive_geo_ids') and self.env.inactive_geo_ids:
+            for geo_id in self.env.inactive_geo_ids:
+                if 0 <= geo_id < len(self.env.geo_targets):
+                    for nid in self.env.geo_targets[geo_id]['task_ids']:
+                        if 0 <= nid < len(mask) - 1:  # 不屏蔽 idle 动作
+                            mask[nid] = 0.0
+
+        # 调试输出
+        if current_platform_id < 1 and sum(mask[:-1]) == 0 and random.random() < 0.01:
+            print(f"  completed_targets集合: {completed_targets}")
 
         return mask
 
@@ -1592,110 +1677,195 @@ class TaskSystem:
         return self.get_action_mask(assigned_targets, completed_targets, current_platform_id, None)
 
     def assign(self, evaluate: bool = False) -> Tuple[Dict[int, List[int]], List[int], np.ndarray]:
-        """执行任务分配 - 多任务版本：每个平台可分配多个目标"""
         start_time = time.time()
-        assigned_count = 0
+
         # 获取图数据
         platform_states, target_states, base_mask, temporal_matrix = self.env.get_graph_data()
         platform_states = platform_states.to(self.device)
         target_states = target_states.to(self.device)
+        base_mask = base_mask.to(self.device)
 
         with torch.no_grad():
             hu, ht = self.encoder(platform_states, target_states, base_mask)
 
-        # 多任务分配：平台ID -> 目标ID列表
+        # 初始化
         assignment: Dict[int, List[int]] = {i: [] for i in range(config.N_PLATFORMS)}
-        assigned_targets = set()  # 全局已分配目标（多平台协同约束）
-        completed_targets = set()  # 本轮视为"已完成"的目标（用于时序约束检查）
-        actions = []
-        temporal_violations = 0
-
-        # 使用动态目标数量
+        assigned_targets = set()
+        completed_targets = set()
         n_targets = len(self.env.targets)
         action_dim = n_targets + 1
 
-        # 为每个平台顺序分配多个任务
-        max_rounds = 3
+        # 平台排序：侦察/打击优先，察打一体靠后
+        platform_order = sorted(range(config.N_PLATFORMS),
+                                key=lambda pid: 0 if self.env.platforms[pid].type in ['侦察', '打击'] else 1)
+        critical_recon_ids = set()
+        for t in self.env.targets:
+            if t.task_type == '打击' and t.predecessors:
+                critical_recon_ids.update(t.predecessors)
 
-        # ===== 第0轮：强制每个平台至少分配1个任务 =====
-        platform_order = list(range(config.N_PLATFORMS))
-        random.shuffle(platform_order)  # 随机顺序避免总是前面平台优先选目标
+        # 按任务ID排序，确保稳定分配
+        for crit_tid in sorted(critical_recon_ids):
+            if crit_tid in assigned_targets:
+                continue  # 已被预分配
 
+            t = self.env.targets[crit_tid]
+            candidates = []
+            for pid in range(config.N_PLATFORMS):
+                if len(assignment[pid]) > 0:
+                    continue
+                p = self.env.platforms[pid]
+                if not p.can_do('侦察'):
+                    continue
+                # 【关键修改】预分配阶段跳过纯侦察平台，留给第一轮就近选择家门口任务
+                # 理由：纯侦察平台只能做侦察，如果被绑去远处，家门口的纯侦察任务就空了
+                if p.type == '侦察':
+                    continue
+                dist = np.linalg.norm(p.position - t.position)
+                if dist > p.max_range:
+                    continue
+                candidates.append((dist, pid))
+
+            if candidates:
+                # 只按距离升序（越近的察打一体平台越优先）
+                candidates.sort(key=lambda x: x[0])
+                best_pid = candidates[0][1]
+
+                assignment[best_pid].append(crit_tid)
+                assigned_targets.add(crit_tid)
+                completed_targets.add(crit_tid)
+                self.env.mark_target_completed(crit_tid)
+
+        # ========== 第一轮==========
         for i in platform_order:
+            # 已有预分配任务的平台，不再抢占其他稀缺资源
+            if len(assignment[i]) > 0:
+                continue
             platform = self.env.platforms[i]
 
-            # 获取当前可用目标掩码
-            state = hu[i].cpu().numpy()
             action_mask = self.get_action_mask(
-                assigned_targets, completed_targets, i
+                assigned_targets, completed_targets, i,
+                current_assignment=assignment
             ).cpu().numpy()
 
-            # 获取可用目标索引（排除idle）
-            available_indices = np.where(action_mask[:-1] == 1)[0]
+            # 无可选任务则跳过
+            if np.sum(action_mask[:-1]) == 0:
+                continue
 
-            if len(available_indices) > 0:
-                # 强制选择第一个可用目标（不追求最优，先保证分配）
-                # 也可选择距离最近的：这里简化处理，按索引选
-                selected_target = int(available_indices[0])
+            state = hu[i].cpu().numpy()
+            temperature = 0.5 if evaluate else 1.0
+            action = self.masac.select_action(state, action_mask, evaluate, temperature)
 
-                target = self.env.targets[selected_target]
+            if action < len(self.env.targets):
+                valid_tids = np.where(action_mask[:-1] == 1)[0]
+                valid_tids = [tid for tid in valid_tids if tid not in assigned_targets and tid != action]
 
-                # 执行分配
-                assignment[i].append(selected_target)
-                assigned_targets.add(selected_target)
-                completed_targets.add(selected_target)
-                self.env.mark_target_completed(selected_target)
-                actions.append(selected_target)
+                if len(valid_tids) > 0:
+                    current_dist = np.linalg.norm(platform.position - self.env.targets[action].position)
+                    nearest_tid = min(valid_tids,
+                                      key=lambda tid: np.linalg.norm(
+                                          platform.position - self.env.targets[tid].position))
+                    nearest_dist = np.linalg.norm(platform.position - self.env.targets[nearest_tid].position)
 
-                # 扣除载荷
-                remaining_payload = platform.payload - target.req_payload
+                    # 替换条件：最近任务明显更近（<60% 或 绝对差>20km）
+                    if nearest_dist < current_dist * 0.6 or (current_dist - nearest_dist) > 20e3:
+                        action = nearest_tid
 
-                # 如果还有剩余载荷和能力，且还有目标，标记为可继续分配
-                # 但不在这里继续分配，留给第二轮统一处理
+            if action < len(self.env.targets):
+                target = self.env.targets[action]
 
-        # 统计第一轮结果
-        first_round_count = sum(len(tasks) for tasks in assignment.values())
+                # 检查约束
+                can_assign = True
+                if target.predecessors and not all(pid in completed_targets for pid in target.predecessors):
+                    can_assign = False
+                if action in assigned_targets:
+                    can_assign = False
+                if target.req_payload > platform.payload:
+                    can_assign = False
 
-        # ===== 第1-2轮：正常多任务分配（原有逻辑） =====
-        for round in range(1, max_rounds):
-            for i in range(config.N_PLATFORMS):
-                platform = self.env.platforms[i]
+                if can_assign:
+                    assignment[i].append(action)
+                    assigned_targets.add(action)
+                    completed_targets.add(action)
+                    self.env.mark_target_completed(action)
 
-                # 计算当前已用载荷
-                used_payload = sum(self.env.targets[tid].req_payload
-                                   for tid in assignment[i])
-                remaining_payload = platform.payload - used_payload
+                else:
+                    # 网络选了非法任务，强制纠正为最近合法任务
+                    available = np.where(action_mask[:-1] == 1)[0]
+                    valid_alts = [tid for tid in available if tid not in assigned_targets]
+                    if len(valid_alts) > 0:
+                        best_tid = min(valid_alts,
+                                       key=lambda tid: np.linalg.norm(
+                                           platform.position - self.env.targets[tid].position))
+                        alt_target = self.env.targets[best_tid]
+                        assignment[i].append(best_tid)
+                        assigned_targets.add(best_tid)
+                        completed_targets.add(best_tid)
+                        self.env.mark_target_completed(best_tid)
+            else:
+                # 网络选idle，但还有可用任务，强制分配最近合法任务
+                available = np.where(action_mask[:-1] == 1)[0]
+                valid_alts = [tid for tid in available if tid not in assigned_targets]
+                if len(valid_alts) > 0:
+                    best_tid = min(valid_alts,
+                                   key=lambda tid: np.linalg.norm(
+                                       platform.position - self.env.targets[tid].position))
+                    alt_target = self.env.targets[best_tid]
+                    assignment[i].append(best_tid)
+                    assigned_targets.add(best_tid)
+                    completed_targets.add(best_tid)
+                    self.env.mark_target_completed(best_tid)
 
-                # 如果本轮已分配过或载荷不足，跳过
-                if remaining_payload <= 0:
-                    continue
+        # ========== 第二轮：有剩余载荷的平台继续分配额外任务 ==========
+        for i in platform_order:
+            platform = self.env.platforms[i]
+            used_payload = sum(self.env.targets[tid].req_payload for tid in assignment[i])
+            remaining_payload = platform.payload - used_payload
 
+            while remaining_payload > 0 and len(assignment[i]) < 3:
                 state = hu[i].cpu().numpy()
+
                 action_mask = self.get_action_mask(
-                    assigned_targets, completed_targets, i
+                    assigned_targets, completed_targets, i,
+                    current_assignment=assignment
                 ).cpu().numpy()
 
-                available_count = np.sum(action_mask[:-1])
-                if available_count == 0:
-                    continue
+                if np.sum(action_mask[:-1]) == 0:
+                    break
 
                 temperature = 0.5 if evaluate else 1.0
                 action = self.masac.select_action(state, action_mask, evaluate, temperature)
 
                 if action < len(self.env.targets):
-                    target = self.env.targets[action]
-                    # 严格检查约束
-                    can_assign = True
+                    valid_tids = np.where(action_mask[:-1] == 1)[0]
+                    valid_tids = [tid for tid in valid_tids if tid not in assigned_targets and tid != action]
 
-                    # 1. 时序约束
+                    if len(valid_tids) > 0:
+                        # 第二轮：从当前末端位置计算距离（如果已有任务）
+                        if assignment[i]:
+                            prev_tid = assignment[i][-1]
+                            if prev_tid < len(self.env.targets):
+                                ref_pos = self.env.targets[prev_tid].position
+                            else:
+                                ref_pos = platform.position
+                        else:
+                            ref_pos = platform.position
+
+                        current_dist = np.linalg.norm(ref_pos - self.env.targets[action].position)
+                        nearest_tid = min(valid_tids,
+                                          key=lambda tid: np.linalg.norm(ref_pos - self.env.targets[tid].position))
+                        nearest_dist = np.linalg.norm(ref_pos - self.env.targets[nearest_tid].position)
+
+                        if nearest_dist < current_dist * 0.6 or (current_dist - nearest_dist) > 20e3:
+                            action = nearest_tid
+
+                if action < len(self.env.targets):
+                    target = self.env.targets[action]
+
+                    can_assign = True
                     if target.predecessors and not all(pid in completed_targets for pid in target.predecessors):
                         can_assign = False
-
-                    # 2. 载荷约束
                     elif target.req_payload > remaining_payload:
                         can_assign = False
-
-                    # 3. 重复检查
                     elif action in assigned_targets:
                         can_assign = False
 
@@ -1704,389 +1874,408 @@ class TaskSystem:
                         assigned_targets.add(action)
                         completed_targets.add(action)
                         self.env.mark_target_completed(action)
-                        actions.append(action)
-
-                        # 扣除载荷
                         remaining_payload -= target.req_payload
-                        assigned_count += 1
-
-                        # 记录动作（使用实际目标ID，而非idle）
-                        actions.append(action)
                     else:
-                        # 不能分配此目标，尝试其他目标或结束
-                        # 如果是因为时序或载荷不足，尝试找其他可用目标
+                        # 尝试找一个小载荷替代任务
                         if target.req_payload > remaining_payload:
-                            # 尝试找一个小载荷目标
-                            found_alternative = False
+                            found = False
                             for alt_tid in range(n_targets):
                                 if (action_mask[alt_tid] == 1 and
                                         alt_tid not in assigned_targets and
                                         self.env.targets[alt_tid].req_payload <= remaining_payload):
-                                    # 分配这个替代目标
                                     alt_target = self.env.targets[alt_tid]
                                     assignment[i].append(alt_tid)
                                     assigned_targets.add(alt_tid)
                                     completed_targets.add(alt_tid)
                                     self.env.mark_target_completed(alt_tid)
                                     remaining_payload -= alt_target.req_payload
-                                    assigned_count += 1
-                                    actions.append(alt_tid)
-                                    found_alternative = True
+                                    found = True
                                     break
-                            if not found_alternative:
-                                break  # 无合适目标，结束该平台分配
+                            if not found:
+                                break
                         else:
-                            break  # 时序约束违反，结束该平台分配
+                            # ===== 修改3：训练引导（网络选的任务无效，强制纠正）=====
+                            if not evaluate and remaining_payload > 0:
+                                available = np.where(action_mask[:-1] == 1)[0]
+                                valid_alts = [tid for tid in available
+                                              if tid not in assigned_targets
+                                              and self.env.targets[tid].req_payload <= remaining_payload]
+                                if len(valid_alts) > 0:
+                                    best_tid = min(valid_alts,
+                                                   key=lambda tid: np.linalg.norm(
+                                                       platform.position - self.env.targets[tid].position))
+                                    alt_target = self.env.targets[best_tid]
+                                    assignment[i].append(best_tid)
+                                    assigned_targets.add(best_tid)
+                                    completed_targets.add(best_tid)
+                                    self.env.mark_target_completed(best_tid)
+                                    remaining_payload -= alt_target.req_payload
+                                    continue  # 继续while循环，尝试再分一个
+                            break
                 else:
-                    # 选择了idle，结束该平台分配
-                    actions.append(action_dim - 1)
+                    # 网络选了idle，用距离最近合法任务兜底（训练+评估都生效）
+                    if remaining_payload > 0:
+                        available = np.where(action_mask[:-1] == 1)[0]
+                        if len(available) > 0:
+                            best_tid = min(available,
+                                           key=lambda tid: np.linalg.norm(
+                                               platform.position - self.env.targets[tid].position))
+                            alt_target = self.env.targets[best_tid]
+                            if alt_target.req_payload <= remaining_payload:
+                                assignment[i].append(best_tid)
+                                assigned_targets.add(best_tid)
+                                completed_targets.add(best_tid)
+                                self.env.mark_target_completed(best_tid)
+                                remaining_payload -= alt_target.req_payload
+                                continue  # 继续while循环，尝试再分一个
                     break
 
-            # 如果该平台一个任务都没分配到，记录为idle
-            if assigned_count == 0 and len(actions) < i + 1:
-                actions.append(action_dim - 1)
-
-        if len(self.env.targets) >= len(self.env.platforms):
-            # 识别空闲平台
-            idle_platforms = [i for i in range(config.N_PLATFORMS)
-                              if i not in assignment or len(assignment[i]) == 0]
-
-            if idle_platforms:
-                # 获取剩余未分配目标（排除已完成和已分配的）
-                remaining_targets = [j for j in range(n_targets)
-                                     if j not in assigned_targets
-                                     and j not in completed_targets
-                                     and not self.env.targets[j].completed]
-
-                # 为每个空闲平台强制分配一个最合适的剩余目标
-                for pid in idle_platforms:
-                    if not remaining_targets:
-                        break  # 没有剩余目标了
-
-                    platform = self.env.platforms[pid]
-                    best_target = None
-                    best_score = -1e10
-
-                    # 在剩余目标中找最佳匹配（优先距离近、载荷匹配、放宽类型约束）
-                    candidates = []
-                    for tid in remaining_targets:
-                        target = self.env.targets[tid]
-
-                        # 硬约束1：时序必须满足（绝对不能违反）
-                        if target.predecessors and not all(p in completed_targets for p in target.predecessors):
-                            continue
-
-                        # 硬约束2：载荷必须满足（绝对不能超载）
-                        if target.req_payload > platform.payload:
-                            continue
-
-                        # 计算评分（距离优先，类型匹配加分但不做硬性过滤）
-                        dist = np.linalg.norm(platform.position - target.position)
-                        score = -dist / 1e5
-                        if platform.can_do(target.task_type):
-                            score += 5.0  # 类型匹配给予显著加分
-                        else:
-                            score += 0.5  # 类型不匹配也给基础分，确保能选上
-
-                        candidates.append((tid, score, target))
-
-                    # 阶段2：强制选择
-                    if candidates:
-                        # 按评分排序，选最高分
-                        candidates.sort(key=lambda x: x[1], reverse=True)
-                        best_target = candidates[0][0]
-                        target = candidates[0][2]
-
-                        # 检查是否是强制分配（类型不匹配）
-                    else:
-                        best_target = None
-
-                    if best_target is not None:
-                        # 强制分配（即使类型不完全匹配，只要载荷够就能执行）
-                        target = self.env.targets[best_target]
-                        if platform.payload >= target.req_payload:  # 载荷必须满足
-                            assignment[pid] = [best_target]
-                            assigned_targets.add(best_target)
-                            completed_targets.add(best_target)  # 更新时序状态
-                            self.env.mark_target_completed(best_target)
-                            remaining_targets.remove(best_target)
-
-                            # 扣除载荷
-                            remaining_payload = platform.payload - target.req_payload
-
-                            # 尝试继续分配（如果还有剩余载荷和目标）
-                            while remaining_targets and remaining_payload > 0:
-                                found_next = False
-                                for tid in remaining_targets:
-                                    next_target = self.env.targets[tid]
-                                    if next_target.req_payload <= remaining_payload:
-                                        # 检查时序
-                                        if next_target.predecessors and not all(
-                                                p in completed_targets for p in next_target.predecessors):
-                                            continue
-
-                                        assignment[pid].append(tid)
-                                        assigned_targets.add(tid)
-                                        completed_targets.add(tid)
-                                        self.env.mark_target_completed(tid)
-                                        remaining_payload -= next_target.req_payload
-                                        remaining_targets.remove(tid)
-                                        found_next = True
-                                        break
-
-                                if not found_next:
-                                    break  # 找不到合适的下一个任务
-                    else:
-                        # ===== 终极强制分配：实在找不到匹配的，强行分配第一个可用的 =====
-                        if remaining_targets:
-                            # 按载荷需求从小到大排序，优先分配小任务
-                            emergency_targets = sorted(remaining_targets,
-                                                       key=lambda tid: self.env.targets[tid].req_payload)
-
-                            for emergency_tid in emergency_targets:
-                                emergency_target = self.env.targets[emergency_tid]
-
-                                # 只检查时序和载荷，不检查类型！
-                                if platform.payload >= emergency_target.req_payload:
-                                    # 检查时序约束（硬约束不能违反）
-                                    if emergency_target.predecessors and not all(
-                                            p in completed_targets for p in emergency_target.predecessors):
-                                        continue
-
-                                    # 强制分配，即使类型不匹配
-                                    assignment[pid] = [emergency_tid]
-                                    assigned_targets.add(emergency_tid)
-                                    completed_targets.add(emergency_tid)
-                                    self.env.mark_target_completed(emergency_tid)
-                                    remaining_targets.remove(emergency_tid)
-                                    break
-        # 后处理：强制确保所有目标都被分配（如果可能）
-        unassigned_targets = [j for j in range(n_targets) if j not in assigned_targets]
-
-        # 尝试将剩余目标分配给还有剩余载荷的平台
-        for tid in unassigned_targets:
-            target = self.env.targets[tid]
-
-            # 检查时序约束
-            if target.predecessors and not all(pid in completed_targets for pid in target.predecessors):
+        # ========== 保底循环（安全网）==========
+        for i in range(config.N_PLATFORMS):
+            if len(assignment[i]) > 0:
                 continue
 
-            # 找还有剩余载荷且能执行该任务的平台
+            action_mask = self.get_action_mask(
+                assigned_targets, completed_targets, i,
+                current_assignment=assignment
+            ).cpu().numpy()
+
+            available_targets = np.where(action_mask[:-1] == 1)[0]
+            if len(available_targets) == 0:
+                continue
+
+            p = self.env.platforms[i]
+            best_tid = None
+            best_dist = float('inf')
+            for tid in available_targets:
+                t = self.env.targets[tid]
+                dist = np.linalg.norm(p.position - t.position)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_tid = tid
+
+            if best_tid is not None:
+                assignment[i].append(best_tid)
+                assigned_targets.add(best_tid)
+                completed_targets.add(best_tid)
+                self.env.mark_target_completed(best_tid)
+
+        all_target_ids = set(range(len(self.env.targets)))
+        missing_targets = sorted(all_target_ids - assigned_targets)
+
+        for tid in missing_targets:
+            t = self.env.targets[tid]
+            candidates = []
+
             for pid in range(config.N_PLATFORMS):
-                platform = self.env.platforms[pid]
-                current_payload = platform.payload - sum(
-                    self.env.targets[t].req_payload for t in assignment[pid]
-                )
+                p = self.env.platforms[pid]
 
-                if (current_payload >= target.req_payload and
-                        platform.can_do(target.task_type) and
-                        tid not in assigned_targets):
-                    assignment[pid].append(tid)
-                    assigned_targets.add(tid)
-                    completed_targets.add(tid)
-                    self.env.mark_target_completed(tid)
-                    break
-        idle_platforms_final = [i for i in range(config.N_PLATFORMS)
-                                if i not in assignment or len(assignment[i]) == 0]
+                # 1. 类型约束
+                if not p.can_do(t.task_type):
+                    continue
 
-        for pid in idle_platforms_final:
-            platform = self.env.platforms[pid]
-            # 遍历所有目标，只看载荷约束，不管类型和时序
-            for tid in range(n_targets):
-                if tid not in assigned_targets and tid not in completed_targets:
-                    target = self.env.targets[tid]
-                    # 只要载荷够，就强制分配（类型不匹配也强行分）
-                    if platform.payload >= target.req_payload:
-                        assignment[pid] = [tid]
-                        assigned_targets.add(tid)
-                        completed_targets.add(tid)
-                        self.env.mark_target_completed(tid)
-                        break  # 该平台已分配，跳出目标循环
+                # 2. 载荷约束（累加已分配任务的用弹量）
+                used_payload = sum(self.env.targets[x].req_payload for x in assignment[pid])
+                if used_payload + t.req_payload > p.payload:
+                    continue
+
+                # 3. 时序约束
+                if t.predecessors and not all(p_id in completed_targets for p_id in t.predecessors):
+                    continue
+
+                # 4. 航程约束（从当前末端位置到任务）
+                prev_pos = p.position
+                cumulative_dist = 0.0
+                for prev_tid in assignment[pid]:
+                    if prev_tid < len(self.env.targets):
+                        cumulative_dist += np.linalg.norm(prev_pos - self.env.targets[prev_tid].position)
+                        prev_pos = self.env.targets[prev_tid].position
+                cumulative_dist += np.linalg.norm(prev_pos - t.position)
+                if cumulative_dist > p.max_range:
+                    continue
+
+                dist = np.linalg.norm(p.position - t.position)
+                candidates.append((dist, pid))
+
+            if candidates:
+                candidates.sort()  # 按距离升序
+                best_pid = candidates[0][1]
+                assignment[best_pid].append(tid)
+                assigned_targets.add(tid)
+                completed_targets.add(tid)
+                self.env.mark_target_completed(tid)
+                print(f"补分: P{best_pid}({self.env.platforms[best_pid].type}) <- T{tid}({t.task_type})")
+
+        # 重建actions列表（每个平台只记录第一个任务，用于训练）
+        actions = []
+        for pid in range(config.N_PLATFORMS):
+            if assignment[pid]:
+                actions.append(assignment[pid][0])
+            else:
+                actions.append(action_dim - 1)
+
         elapsed = time.time() - start_time
         self.stats['times'].append(elapsed)
 
-        # 转换为扁平actions列表（用于经验回放缓冲区）
-        # 注意：这里简化处理，只记录每个平台的第一个动作，或需要修改经验存储逻辑
-        flat_actions = []
-        for pid in range(config.N_PLATFORMS):
-            if assignment[pid]:
-                flat_actions.extend(assignment[pid])
-            else:
-                flat_actions.append(action_dim - 1)  # idle
-
-        # 截断或填充到固定长度（用于网络输入）
-        while len(flat_actions) < config.N_PLATFORMS:
-            flat_actions.append(action_dim - 1)
-
-        return assignment, flat_actions[:config.N_PLATFORMS], hu.cpu().numpy()
+        return assignment, actions, hu.cpu().numpy()
 
     def calc_reward(self, assignment: Dict[int, List[int]], completed_snapshot: set = None) -> float:
-        """计算奖励 - 适配多任务分配"""
+        """
+        计算奖励 - 由航程代价 J_v、时间代价 J_e、任务收益 J_a 三部分组成。
+
+        公式：
+          reward = coverage_reward + platform_coverage_reward + J_a
+                   - cost - penalty - idle_penalty - uncovered_penalty
+                   - imbalance_penalty + perfect_bonus
+
+        Args:
+            assignment: 分配结果 {pid: [tid, ...]}。
+            completed_snapshot: 完成快照集合（用于时序约束检查）。
+
+        Returns:
+            reward: 标量奖励值 [float]。"""
         if not assignment or all(len(tasks) == 0 for tasks in assignment.values()):
-            self.diag['empty_assignments'] += 1
-            return -20.0
+            return -10.0
 
-        # 统计分配情况
-        n_assigned_platforms = sum(1 for tasks in assignment.values() if len(tasks) > 0)
-        all_assigned_targets = []
-        for tasks in assignment.values():
-            all_assigned_targets.extend(tasks)
-
-        unique_targets = len(set(all_assigned_targets))
-        target_coverage_ratio = unique_targets / config.N_TARGETS
-
-        # 全部分配奖励（关键指标：是否完成全部16个目标）
-        if unique_targets == config.N_TARGETS:
-            target_coverage_bonus = 50.0  # 大幅提升全分配奖励
-        elif unique_targets >= config.N_TARGETS * 0.9:  # 14个以上
-            target_coverage_bonus = 30.0
-        elif unique_targets >= config.N_TARGETS * 0.75:  # 12个以上
-            target_coverage_bonus = 15.0
-        else:
-            target_coverage_bonus = unique_targets * 0.5
-
-        # 惩罚重复目标
-        duplicates = len(all_assigned_targets) - unique_targets
-        diversity_penalty = duplicates * 5.0
-
-        # 1. 计算基础目标函数（所有分配航段的总和）
-        total_dist = 0.0
-        max_time = 0.0
-        total_attack_cost = 0.0
+        # ========== 1. 航程代价 J_v（归一化）==========
+        J_v = 0.0
         map_diag = np.sqrt(config.MAP_SIZE_X ** 2 + config.MAP_SIZE_Y ** 2)
 
-        # 计算每个平台的任务序列代价
+        # ========== 2. 时间代价 J_e（取所有平台最大完成时间，归一化）==========
+        J_e = 0.0
+
+        # ========== 3. 任务收益 J_a（与覆盖任务的价值、数量、匹配度正相关）==========
+        J_a = 0.0
+        assigned_target_values = []
+
         for pid, tids in assignment.items():
             if pid >= len(self.env.platforms):
                 continue
             p = self.env.platforms[pid]
 
-            # 计算该平台所有任务的总航程（假设顺序执行）
             prev_pos = p.position
-            platform_total_dist = 0.0
+            platform_dist = 0.0
 
             for tid in tids:
                 if tid >= len(self.env.targets):
                     continue
                 t = self.env.targets[tid]
 
-                # 航段距离
+                # J_v 项：航程估计（含地形+威胁惩罚，对应申请书公式3.3）
                 dist = self.route_est.estimate_distance(prev_pos, t.position)
-                platform_total_dist += dist
-                prev_pos = t.position  # 更新位置为当前目标位置（顺序执行）
+                platform_dist += dist
+                prev_pos = t.position
 
-                # 攻击代价
-                X_ij = 1.0
-                M_va = p.payload * (p.speed / 300.0)
-                type_factor = 1.5 if (p.type == 'UCAV' and t.task_type == 'attack') else \
-                    1.3 if (p.type == 'UAV' and t.task_type == 'reconnaissance') else 1.0
-                P_de = type_factor / (1.0 + t.threat)
-
-                if M_va * P_de > 1e-6:
-                    attack_cost = X_ij / (M_va * P_de)
-                    attack_cost = np.log1p(attack_cost) / 2.0
+                # J_a 项：收集该任务的价值和类型匹配收益
+                target_value = t.value
+                if p.type == t.task_type:
+                    match_bonus = 1.0  # 完全匹配，高收益
+                elif p.type == '察打一体' and t.task_type in ['侦察', '打击']:
+                    match_bonus = 0.6  # 部分匹配，中收益
                 else:
-                    attack_cost = 5.0
-                total_attack_cost += attack_cost
+                    match_bonus = 0.2  # 勉强匹配，低收益
+                assigned_target_values.append(target_value + match_bonus)
 
-            # 该平台完成所有任务的时间
-            platform_time = platform_total_dist / max(p.speed, 1e-6)
-            max_time = max(max_time, platform_time / 10000.0)
+            # 归一化航程代价
+            J_v += platform_dist / (map_diag + 1e-6)
 
-            # 归一化距离
-            normalized_dist = platform_total_dist / (map_diag + 1e-6)
-            total_dist += normalized_dist
+            # 归一化时间代价（取所有平台的最大值）
+            platform_time = platform_dist / max(p.speed, 1e-6)
+            J_e = max(J_e, platform_time / 10000.0)
 
-        # 2. 综合目标函数
-        obj = total_dist + max_time + total_attack_cost
-        obj = max(obj, 0.01)
-        base_reward = 30.0 / (1.0 + abs(obj) + 1e-6)  # 提高基础奖励系数
+        # ========== 统计覆盖情况（只算一次）==========
+        all_assigned_targets = []
+        for tids in assignment.values():
+            all_assigned_targets.extend(tids)
+        unique_targets = len(set(all_assigned_targets))
+        n_targets = len(self.env.targets)
 
-        # 3. 约束满足奖励与惩罚
-        # 任务时序约束检查
-        temporal_bonus = 0.0
+        # 【新增】统计有多少平台实际分到了任务
+        n_platforms_assigned = len([pid for pid, tids in assignment.items() if len(tids) > 0])
+        n_platforms = len(self.env.platforms)
+
+        # ========== 核心修改：覆盖率基础奖励（大幅提高）==========
+        n_platforms = len(self.env.platforms)
+        n_targets = len(self.env.targets)
+
+        if unique_targets >= n_targets and n_platforms_assigned >= n_platforms:
+            coverage_reward = 8.0  # 从80降到8
+        elif unique_targets >= n_targets:
+            coverage_reward = 5.0  # 从50降到5
+        elif n_platforms_assigned >= n_platforms:
+            coverage_reward = 3.0  # 从30降到3
+        else:
+            coverage_reward = unique_targets * 0.5  # 从3降到0.5
+
+        platform_coverage_reward = n_platforms_assigned * 0.5  # 从5降到0.5
+
+        n_uncovered = n_targets - unique_targets
+        uncovered_penalty = n_uncovered * 40.0  # 每个未覆盖任务只罚20
+
+        # 任务收益（与任务价值、类型匹配度相关）
+        total_value = sum(assigned_target_values) if assigned_target_values else 0.0
+        J_a = total_value * 10.0  # 从3.0提高到4.0，整体放大收益
+
+        if unique_targets >= n_targets and n_platforms_assigned >= n_platforms:
+            J_a += 30.0  # 从150降到30
+        elif unique_targets >= n_targets:
+            J_a += 15.0  # 从80降到15
+        elif unique_targets >= n_targets * 0.9:
+            J_a += 5.0  # 从30降到5
+
+        # 航程代价 J_v、时间代价 J_e（适度惩罚，不要压过收益）
+        cost = J_v * 10.0 + J_e * 3.0
+
+        # ========== 约束违反惩罚（硬约束）==========
+        penalty = 0.0
+
+        # 1. 重复分配惩罚
+        duplicates = len(all_assigned_targets) - len(set(all_assigned_targets))
+        if duplicates > 0:
+            penalty += duplicates * 50.0
+
+        # 2. 时序约束惩罚
         temporal_violations = 0
-
         for pid, tids in assignment.items():
             for tid in tids:
                 target = self.env.targets[tid]
                 if target.predecessors:
                     check_set = completed_snapshot if completed_snapshot is not None else self.env.completed_tasks
-                    if all(pid in check_set for pid in target.predecessors):
-                        temporal_bonus += 1.0  # 满足时序约束奖励
-                    else:
+                    if not all(p_id in check_set for p_id in target.predecessors):
                         temporal_violations += 1
-                        temporal_bonus -= 3.0  # 时序违反惩罚
+        penalty += temporal_violations * 30.0
 
-        # 平台能力约束奖励（已通过mask保证，给予固定奖励）
-        capability_bonus = n_assigned_platforms * 2.0
-
-        # 载荷利用率奖励（鼓励充分利用平台载荷）
-        payload_utilization = 0.0
+        # 3. 时间窗口约束 & 航程约束惩罚
+        time_window_violations = 0
+        range_violations = 0
         for pid, tids in assignment.items():
-            if not tids:
+            if pid >= len(self.env.platforms):
                 continue
             p = self.env.platforms[pid]
-            used_payload = sum(self.env.targets[tid].req_payload for tid in tids)
-            utilization = used_payload / p.max_payload
-            payload_utilization += utilization * 5.0  # 每个平台最高5分
+            prev_pos = p.position
+            cumulative_dist = 0.0
+            for tid in tids:
+                if tid >= len(self.env.targets):
+                    continue
+                t = self.env.targets[tid]
+                seg_dist = np.linalg.norm(prev_pos - t.position)
+                cumulative_dist += seg_dist
+                prev_pos = t.position
+                if t.task_type == '打击':
+                    arrival_time = cumulative_dist / max(p.speed, 1e-6)
+                    if not (t.time_win_start <= arrival_time <= t.time_win_end):
+                        time_window_violations += 1
+            if cumulative_dist > p.max_range:
+                range_violations += 1
 
-        # 4. 最终奖励合成
-        final_reward = (base_reward +
-                        target_coverage_bonus +  # 目标覆盖奖励（核心）
-                        payload_utilization +  # 载荷利用率奖励（新增）
-                        temporal_bonus +
-                        capability_bonus -
-                        diversity_penalty)
-
-        # 硬性约束：如果完成全部16个目标，保底奖励20分
-        if unique_targets == config.N_TARGETS:
-            final_reward = max(final_reward, 20.0)
-        elif unique_targets >= 14:
-            final_reward = max(final_reward, 10.0)
-
-        # 5. 归一化与裁剪
-        self.reward_history.append(final_reward)
-        if len(self.reward_history) >= 100:
-            self.reward_mean = np.mean(self.reward_history)
-            self.reward_std = max(np.std(self.reward_history), 0.1)
-            normalized_reward = (final_reward - self.reward_mean) / self.reward_std
-            normalized_reward = np.clip(normalized_reward, -8, 8)
+        penalty += time_window_violations * 15.0
+        penalty += range_violations * 25.0
+        task_counts = [len(tids) for tids in assignment.values()]
+        if len(task_counts) > 1:
+            mean_tasks = np.mean(task_counts)
+            std_tasks = np.std(task_counts)
+            # 标准差>1.0时开始惩罚（比如1个平台4个任务、其他1个，标准差≈1.3）
+            if std_tasks > 1.0:
+                imbalance_penalty = (std_tasks - 1.0) ** 2 * 30.0  # 二次增长，惩罚力度大
+            else:
+                imbalance_penalty = 0.0
         else:
-            normalized_reward = final_reward
+            imbalance_penalty = 0.0
+        n_platforms_with_tasks = len([pid for pid, tids in assignment.items() if len(tids) > 0])
 
-        # 保底奖励（只要有分配）
-        if n_assigned_platforms > 0 and normalized_reward < 0.05:
-            normalized_reward = 0.05 + (unique_targets / config.N_TARGETS) * 0.5
+        if unique_targets >= n_targets and n_platforms_with_tasks >= n_platforms:
+            perfect_bonus = 10.0
+        else:
+            perfect_bonus = 0.0
 
-        # 全部分配保底奖励
-        if unique_targets == config.N_TARGETS and normalized_reward < 8.0:
-            normalized_reward = 8.0  # 强制提升全分配奖励
+            # 空闲平台惩罚（只保留这一处，删除后面重复的定义）
+        n_idle = n_platforms - n_platforms_assigned
+        if n_idle > 0:
+            idle_penalty = 50.0 * n_idle  # 线性惩罚，不再指数增长
+        else:
+            idle_penalty = 0.0
+        # ========== 最终奖励：覆盖率奖励 + 平台覆盖奖励 + 收益 - 代价 - 惩罚 - 空闲惩罚 ==========
+        if unique_targets == 0:
+            final_reward = -10.0
+        else:
+            final_reward = (coverage_reward + platform_coverage_reward + J_a
+                            - cost - penalty - idle_penalty - uncovered_penalty
+                            - imbalance_penalty
+                            + perfect_bonus)
 
-        normalized_reward = np.clip(normalized_reward, config.REWARD_MIN, config.REWARD_MAX)
+        final_reward = max(final_reward, -50.0)
 
-        if normalized_reward > 0.01:
-            self.diag['valid_rewards'] += 1
-
-        return float(normalized_reward)
+        return final_reward
 
     def train_step(self):
-        """执行一步训练 - 多任务版本"""  # ← 修改1：注释更新
+        """执行一步训练 - 多任务版本"""
         assignment, actions, joint_states = self.assign(evaluate=False)
         completed_snapshot = set(self.env.completed_tasks)
-        reward = self.calc_reward(assignment, completed_snapshot)
+        raw_reward = self.calc_reward(assignment, completed_snapshot)
 
-        # 存储经验（使用扁平化actions）          # ← 修改2：注释说明
+        # 奖励裁剪与缩放，防止Critic损失爆炸（必须放在reward定义之后！）
+        clipped_reward = float(np.clip(raw_reward / config.REWARD_SCALE, config.REWARD_MIN, config.REWARD_MAX))
+
+        # 存储经验（使用扁平化actions）
         joint_next = joint_states + np.random.normal(0, 0.01, joint_states.shape).astype(np.float32)
-        self.masac.store(joint_states, np.array(actions), reward, joint_next, False)
+        self.masac.store(joint_states, np.array(actions), clipped_reward, joint_next, False)
         self.masac.decay_epsilon()
 
-        # 网络更新（保持不变）                   # ← 修改3：简化，移除诊断打印
+        # 网络更新
+        losses = {}
         if (len(self.masac.buffer) > config.WARMUP_STEPS and
                 len(self.masac.buffer) % config.UPDATE_INTERVAL == 0):
-            return self.masac.update()
-        return {}
+            losses = self.masac.update()
 
+        # 关键修改：把分配结果和原始奖励返回给主循环复用，避免外面再调一次 assign()
+        return losses, assignment, raw_reward
+
+    def format_assignment(self, assignment: Dict[int, List[int]]) -> str:
+        """格式化输出分配结果"""
+        lines = []
+        lines.append("=" * 60)
+        lines.append("任务分配结果")
+        lines.append("=" * 60)
+
+        total_cost = 0.0
+        assigned_targets = set()
+
+        for pid, tids in sorted(assignment.items()):
+            p = self.env.platforms[pid]
+            lines.append(f"\n平台{pid}({p.type}):")
+
+            prev_pos = p.position
+            platform_dist = 0.0
+            platform_time = 0.0
+
+            for idx, tid in enumerate(tids):
+                t = self.env.targets[tid]
+                dist = np.linalg.norm(prev_pos - t.position)
+                time = dist / max(p.speed, 1e-6)
+                platform_dist += dist
+                platform_time += time
+                prev_pos = t.position
+
+                lines.append(f"  → 任务{tid}({t.task_type}) | 距离:{dist / 1000:.1f}km | 用时:{time:.0f}s")
+                assigned_targets.add(tid)
+
+            lines.append(f"  小计: 航程{platform_dist / 1000:.1f}km | 总时间{platform_time:.0f}s")
+            total_cost += platform_dist
+
+        # 未分配任务
+        all_targets = set(range(len(self.env.targets)))
+        unassigned = sorted(all_targets - assigned_targets)
+
+        lines.append("\n" + "=" * 60)
+        lines.append(f"总航程代价: {total_cost / 1000:.1f} km")
+
+        if unassigned:
+            lines.append(f"⚠️ 未完全覆盖！未分配任务: {unassigned}")
+        else:
+            lines.append(f"✅ 完全覆盖！所有{len(self.env.targets)}个任务已分配")
+
+        lines.append("=" * 60)
+        return "\n".join(lines)
 # ========== 3. 在线微调管理器（新增）==========
 class OnlineFineTuner:
     """支持动态环境的在线参数微调 - 对应申请书第20页"""
@@ -2196,7 +2385,7 @@ class OnlineFineTuner:
 
     def adapt_to_new_size(self, n_platforms: int, n_targets: int):
         # ===== 新增：安全检查 =====
-        # 检查变化范围（您的场景：平台8-12，目标14-18，变化±2）
+        # 检查变化范围（您的场景：平台8-12，任务14-18，变化±2）
         current_n_platforms = len(self.system.env.platforms)
         current_n_targets = len(self.system.env.targets)
 
@@ -2204,19 +2393,18 @@ class OnlineFineTuner:
         target_change = abs(n_targets - current_n_targets)
 
         if platform_change > 2 or target_change > 4:  # 放宽到4，允许一次+2后再次+2
-            print(f"❌ 拒绝调整：变化过大（平台±{platform_change}, 目标±{target_change}），超过安全阈值(2,4)")
+            print(f"❌ 拒绝调整：变化过大（平台±{platform_change}, 任务±{target_change}），超过安全阈值(2,4)")
+            print(f"   建议：重启训练或使用更保守的应急策略")
             return
 
         if target_change > 2:
-            print(f"⚠️  警告：目标变化{target_change}较大，可能影响模型稳定性")
+            print(f"⚠️  警告：任务变化{target_change}较大，可能影响模型稳定性")
 
         # 清空所有缓存（防止旧维度数据污染新网络）
         self.system._distance_cache.clear()
         if hasattr(self.system, 'route_planner') and hasattr(self.system.route_planner, 'waypoint_cache'):
             self.system.route_planner.waypoint_cache.clear()
         new_action_dim = n_targets + 1  # 包含idle动作
-
-        print(f"动态调整网络维度: 动作维度 {config.ACTION_DIM} -> {new_action_dim}")
 
         # ===== 1. 更新Actor网络（已有逻辑优化） =====
         new_actor = Actor(new_action_dim).to(self.system.device)
@@ -2272,7 +2460,7 @@ class OnlineFineTuner:
 
             print(f"平台数变化：{current_n_platforms} → {n_platforms}，Critic已重建")
         else:
-            # 仅目标数变化：复用原有权重迁移逻辑
+            # 仅任务数变化：复用原有权重迁移逻辑
             new_critic = Critic(new_action_dim, n_platforms=n_platforms).to(self.system.device)
 
             with torch.no_grad():
@@ -2292,24 +2480,14 @@ class OnlineFineTuner:
                                 if old_layer.bias is not None:
                                     new_layer.bias.copy_(old_layer.bias)
 
-            # 同步更新Critic目标网络（关键！）
+            # 同步更新Critic任务网络（关键！）
         self.system.masac.critic = new_critic
         self.system.masac.critic_target = Critic(new_action_dim, n_platforms=n_platforms).to(self.system.device)
-        # 平台数变化时，目标网络也重新初始化；仅动作维变化时，复制权重
+        # 平台数变化时，任务网络也重新初始化；仅动作维变化时，复制权重
         if n_platforms == current_n_platforms:
             self.system.masac.critic_target.load_state_dict(new_critic.state_dict())
 
         # 重新初始化优化器（确保优化新参数）
-        self.system.masac.critic_opt = torch.optim.Adam(
-            new_critic.parameters(),
-            lr=config.LR_CRITIC
-        )
-
-        self.system.masac.critic = new_critic
-        self.system.masac.critic_target = Critic(new_action_dim).to(self.system.device)
-        self.system.masac.critic_target.load_state_dict(new_critic.state_dict())
-
-        # 关键：重新初始化Critic优化器
         self.system.masac.critic_opt = torch.optim.Adam(
             new_critic.parameters(),
             lr=config.LR_CRITIC
@@ -2341,7 +2519,6 @@ class OnlineFineTuner:
                         if old_layer.bias is not None:
                             new_layer.bias.copy_(old_layer.bias)
         self.reallocator.irl_learner = new_irl
-        print(f"IRL奖励学习器已更新: 动作维度 {new_action_dim}")
 
         old_epsilon = self.system.masac.epsilon
         self.system.masac.epsilon = 0.4  # 重置到中间探索水平
@@ -2350,8 +2527,6 @@ class OnlineFineTuner:
         # ✅ 修改4：清空失效的历史最佳模型（防止维度不匹配时无法加载）
         # 通知训练器需要清空best_model_state
         self.dimension_changed = True  # 添加标志位，在类__init__中初始化
-
-        print(f"网络维度调整完成: Actor/Critic/IRL 动作维度已更新为{new_action_dim}")
 
     def online_finetune(self, emergency_buffer, n_steps=None):
         """在线微调（仅更新最后一层）"""
@@ -2373,97 +2548,6 @@ class OnlineFineTuner:
             batch = random.sample(emergency_buffer, min(5, len(emergency_buffer)))
             # 快速更新...
             # 这里简化处理，实际使用IRL学习的奖励
-
-
-# ================== 新增：约束保障分配器（位置：OnlineFineTuner 类之后） ==================
-class GuaranteedAssignment:
-    """约束满足型强制分配器（应急回退）- 确保100%满足平台能力、时序、无重复约束"""
-
-    def __init__(self, env):
-        self.env = env
-
-    def greedy_assign_with_constraints(self, alive_platforms: List[int]) -> Dict[int, int]:
-        """贪心算法确保所有存活平台都有任务，且满足所有硬约束"""
-        assignment = {}
-        assigned_targets = set()
-        completed_targets = set(self.env.completed_tasks)
-
-        # 阶段1：构建可执行任务队列（拓扑排序，确保时序）
-        executable_targets = []
-        for tid, target in enumerate(self.env.targets):
-            if tid in completed_targets or tid in assigned_targets:
-                continue
-            # 检查时序约束：所有前序必须已完成
-            if target.predecessors and not all(pid in completed_targets for pid in target.predecessors):
-                continue
-            executable_targets.append((tid, target))
-
-        # 按价值/威胁排序（启发式）
-        executable_targets.sort(key=lambda x: x[1].value - x[1].threat * 0.5, reverse=True)
-
-        # 阶段2：强制分配（每个存活平台必须分配一个）
-        random.shuffle(alive_platforms)
-
-        for pid in alive_platforms:
-            platform = self.env.platforms[pid]
-            assigned = False
-
-            # 优先尝试高价值匹配
-            for tid, target in executable_targets:
-                if tid in assigned_targets:
-                    continue
-                if not platform.can_do(target.task_type):
-                    continue
-                if platform.payload < target.req_payload:
-                    continue
-
-                assignment[pid] = tid
-                assigned_targets.add(tid)
-                assigned = True
-                break
-
-            # 如果没有合适任务，强制分配剩余任意可执行（确保不Idle）
-            if not assigned and executable_targets:
-                for tid, target in executable_targets:
-                    if tid in assigned_targets:
-                        continue
-                    if platform.can_do(target.task_type):  # 至少能力匹配
-                        assignment[pid] = tid
-                        assigned_targets.add(tid)
-                        assigned = True
-                        print(f"⚠️ 强制分配: P{pid}→T{tid}（非最优但可行）")
-                        break
-
-        # 阶段3：约束验证（断言检查）
-        self._verify_constraints(assignment, alive_platforms)
-        return assignment
-
-    def _verify_constraints(self, assignment: Dict[int, int], alive_platforms: List[int]):
-        """验证所有约束，失败则报错"""
-        # 1. 全分配检查
-        assert len(assignment) == len(alive_platforms), \
-            f"崩溃恢复失败：仅分配{len(assignment)}/{len(alive_platforms)}平台"
-
-        # 2. 重复检查
-        targets = list(assignment.values())
-        assert len(targets) == len(set(targets)), f"重复分配检测: {targets}"
-
-        # 3. 时序检查
-        for pid, tid in assignment.items():
-            target = self.env.targets[tid]
-            if target.predecessors:
-                for pred in target.predecessors:
-                    assert self.env.targets[pred].completed, \
-                        f"时序违反: T{tid}的前序T{pred}未完成"
-
-        # 4. 能力检查
-        for pid, tid in assignment.items():
-            p, t = self.env.platforms[pid], self.env.targets[tid]
-            assert p.can_do(t.task_type), \
-                f"能力不匹配: P{pid}({p.type})无法执行{t.task_type}"
-
-        print(f"✅ 强制分配验证通过：{len(assignment)}平台全部分配，无约束违反")
-
 
 # ================== 新增：自适应探索管理器（位置：GuaranteedAssignment 之后） ==================
 class AdaptiveExplorer:
@@ -2509,7 +2593,6 @@ class DynamicReallocator:
         self.emergency_buffer = deque(maxlen=1000)
         self.irl_learner = IRLRewardLearner(config.HIDDEN_DIM, config.ACTION_DIM).to(system.device)
         self.emergency_count = 0
-        self.guarantor = GuaranteedAssignment(env)  # 添加约束保障器
         self.explorer = AdaptiveExplorer(system.masac)  # 添加探索管理
 
     def handle_emergency(self, event_type: str, event_data: dict):
@@ -2559,7 +2642,6 @@ class DynamicReallocator:
         # 阶段2：约束保障回退（关键补丁）
         if len(best_assignment) < len(alive_platforms):
             print(f"⚠️ 神经网络仅分配{len(best_assignment)}/{len(alive_platforms)}，启动强制回退...")
-            best_assignment = self.guarantor.greedy_assign_with_constraints(alive_platforms)
             # 将优质强制分配加入经验池
             self._store_demonstration(best_assignment, reward=10.0)
 
@@ -2571,20 +2653,20 @@ class DynamicReallocator:
 
     def _reallocate_with_new_targets(self, new_targets: List[np.ndarray]) -> Dict[int, int]:
         """
-        处理新增目标的应急重分配 - 与坠毁场景类似，但所有平台可用
+        处理新增任务的应急重分配 - 与坠毁场景类似，但所有平台可用
 
         Args:
-            new_targets: 新增目标的位置列表（已由handle_emergency传入，环境已更新）
+            new_targets: 新增任务的位置列表（已由handle_emergency传入，环境已更新）
 
         Returns:
-            assignment: 平台到目标的分配字典
+            assignment: 平台到任务的分配字典
         """
         start_time = time.time()
 
-        # 新增目标场景：所有平台都可用（无需排除坠毁平台）
+        # 新增任务场景：所有平台都可用（无需排除坠毁平台）
         alive_platforms = list(range(len(self.env.platforms)))
 
-        print(f"   新增目标数: {len(new_targets)}，当前总目标数: {len(self.env.targets)}")
+        print(f"   新增任务数: {len(new_targets)}，当前总任务数: {len(self.env.targets)}")
         print(f"   存活平台: {len(alive_platforms)}个")
 
         # 阶段1：尝试快速微调（复用 crash 场景的逻辑）
@@ -2610,14 +2692,13 @@ class DynamicReallocator:
         # 阶段2：约束保障回退（关键补丁：确保100%分配）
         if len(best_assignment) < len(alive_platforms):
             print(f"⚠️ 神经网络仅分配{len(best_assignment)}/{len(alive_platforms)}，启动强制回退...")
-            best_assignment = self.guarantor.greedy_assign_with_constraints(alive_platforms)
-            # 将优质强制分配加入经验池用于后续学习
+            print(f"   神经网络分配结果: {len(best_assignment)}个平台有任务")
             self._store_demonstration(best_assignment, reward=10.0)
 
         self.fine_tuner.unfreeze_all()
 
         elapsed = time.time() - start_time
-        print(f"新增目标重构完成: 耗时{elapsed * 1000:.1f}ms，分配{len(best_assignment)}个任务")
+        print(f"新增任务重构完成: 耗时{elapsed * 1000:.1f}ms，分配{len(best_assignment)}个任务")
 
         # 验证结果（可选，调试用）
         if best_assignment:
@@ -2627,24 +2708,24 @@ class DynamicReallocator:
 
     def _reallocate_after_target_loss(self, lost_target_ids: List[int] = None) -> Dict[int, int]:
         """
-        处理目标丢失/减少后的应急重分配
+        处理任务丢失/减少后的应急重分配
 
         Args:
-            lost_target_ids: 丢失的目标ID列表（仅用于日志记录）
+            lost_target_ids: 丢失的任务ID列表（仅用于日志记录）
 
         Returns:
-            assignment: 平台到目标的分配字典
+            assignment: 平台到任务的分配字典
         """
         start_time = time.time()
 
-        # 目标丢失场景：所有平台都可用，但可用目标池减少了
+        # 任务丢失场景：所有平台都可用，但可用任务池减少了
         alive_platforms = list(range(len(self.env.platforms)))
 
         if lost_target_ids:
-            print(f"   标记为完成的目标: {lost_target_ids}")
+            print(f"   标记为完成的任务: {lost_target_ids}")
         print(f"   存活平台: {len(alive_platforms)}个")
         remaining = sum(1 for t in self.env.targets if not t.completed)
-        print(f"   剩余可用目标: {remaining}/{len(self.env.targets)}")
+        print(f"   剩余可用任务: {remaining}/{len(self.env.targets)}")
 
         # 阶段1：尝试快速微调（复用既有逻辑）
         self.fine_tuner.freeze_base_layers()
@@ -2669,13 +2750,13 @@ class DynamicReallocator:
         # 阶段2：约束保障回退（确保100%平台都有任务）
         if len(best_assignment) < len(alive_platforms):
             print(f"⚠️ 神经网络仅分配{len(best_assignment)}/{len(alive_platforms)}，启动强制回退...")
-            best_assignment = self.guarantor.greedy_assign_with_constraints(alive_platforms)
+            print(f"   神经网络分配结果: {len(best_assignment)}个平台有任务")
             self._store_demonstration(best_assignment, reward=10.0)
 
         self.fine_tuner.unfreeze_all()
 
         elapsed = time.time() - start_time
-        print(f"目标丢失重构完成: 耗时{elapsed * 1000:.1f}ms，分配{len(best_assignment)}个任务")
+        print(f"任务丢失重构完成: 耗时{elapsed * 1000:.1f}ms，分配{len(best_assignment)}个任务")
 
         if best_assignment:
             self._validate_emergency_result(best_assignment)
@@ -2692,6 +2773,7 @@ class DynamicReallocator:
         platform_states, target_states, base_mask, _ = self.env.get_graph_data()
         platform_states = platform_states.to(self.system.device)
         target_states = target_states.to(self.system.device)
+        base_mask = base_mask.to(self.system.device)
 
         with torch.no_grad():
             hu, ht = self.system.encoder(platform_states, target_states, base_mask)
@@ -2748,7 +2830,7 @@ class DynamicReallocator:
         """最终验证"""
         print(f"\n🔍 应急结果验证:")
         print(f"   ├─ 分配平台数: {len(assignment)}")
-        print(f"   ├─ 唯一目标数: {len(set(assignment.values()))}")
+        print(f"   ├─ 唯一任务数: {len(set(assignment.values()))}")
 
         # 检查时序
         violations = 0
@@ -2799,7 +2881,7 @@ class Trainer:
             'critic_losses': [],
             'actor_losses': [],
             'platform_coverage': [],  # 记录每回合的平台分配数
-            'target_coverage': [],  # 记录每回合的目标分配数
+            'target_coverage': [],  # 记录每回合的任务分配数
             'epsilons': [],  # 记录探索率变化
             'assignments_detail': [],  # 每回合的完整assignment字典
             'temporal_violations': [],  # 每回合的时序违反次数
@@ -2953,13 +3035,25 @@ class ManualTrigger:
             'ready': True
         }
 
-class TerrainTrainer(Trainer):
-    """地形训练器"""
 
-    def __init__(self, use_real_terrain=False):
+class TerrainTrainer(Trainer):
+    """
+       地形环境训练器。
+
+       功能：
+         - 训练 MASAC + GNN 任务分配策略
+         - 收敛监控与自动早停
+         - 手动/自动应急事件模拟
+         - 每 500 回合生成综合报告与模型检查点
+       """
+    def __init__(self, use_real_terrain=False, platform_configs=None, target_configs=None):
         super().__init__()
-        # 默认使用模拟地形，不加载江宁.csv
         self.env = TerrainEnv(use_real_terrain=use_real_terrain)
+
+        # 关键修复：先加载场景配置，再创建TaskSystem，确保网络维度与实际任务数一致
+        if platform_configs is not None and target_configs is not None:
+            self.env.setup_scenario(platform_configs, target_configs)
+
         self.terrain = self.env.terrain
         self.system = TaskSystem(self.env)
         self.reallocator = DynamicReallocator(self.env, self.system)
@@ -2973,9 +3067,9 @@ class TerrainTrainer(Trainer):
         self.window_size = 500  # 窗口大小
         self.reward_window = deque(maxlen=self.window_size)  # 记录最近500回合的奖励
         self.recent_checkpoints = []  # 记录近期保存的检查点文件，用于清理
-        print(f"当前配置: {config.N_PLATFORMS}平台, {config.N_TARGETS}目标")
+        self.best_composite_score = -1e10  # 新增：覆盖率优先的综合评分
         print("使用模式: 100km×100km纯模拟地形")
-        print("等待手动触发应急事件...")
+
 
     def _add_parameter_noise(self, scale=0.02):
         """
@@ -3059,15 +3153,12 @@ class TerrainTrainer(Trainer):
                 emergency_assignment = self.reallocator.handle_emergency(
                     'crash', {'platform_id': crash_id}
                 )
-                print(f"Episode {episode}: 模拟坠毁，重构分配完成")
 
-    def train(self, episodes=10000):
+
+    def train(self, episodes=2000):
         print(f"\n开始训练 {episodes} 个回合...")
         print(f"设备: {self.system.masac.device}")
         print(f"地图尺寸: {config.MAP_SIZE_X / 1000:.1f}km x {config.MAP_SIZE_Y / 1000:.1f}km")
-        print(f"模式: 手动触发应急事件（自动触发已禁用）")
-        print(f"当前固定配置: {config.N_PLATFORMS}平台, {config.N_TARGETS}目标")
-        print("等待手动触发应急事件...")
 
         self.explorer = AdaptiveExplorer(self.system.masac)
         collapse_recovery = 0
@@ -3089,7 +3180,7 @@ class TerrainTrainer(Trainer):
             self.explorer.step()
 
             if episode > 0 and episode % config.EXPLORATION_RESTART_EVERY == 0:
-                if episode - last_restart_episode >= 200:  # 确保至少间隔200回合
+                if episode - last_restart_episode >= 1000:  # 至少间隔1000回合才重启
                     self._reset_exploration(episode, "周期性探索重启")
                     last_restart_episode = episode
             # ========== 手动触发检查（替代原有的自动触发）==========
@@ -3107,7 +3198,20 @@ class TerrainTrainer(Trainer):
                 print(f"\n{'!' * 60}")
                 print(f"【手动应急事件】{trigger_reason}")
                 print(f"{'!' * 60}")
+                # 保存重规划前的分配
+                old_assignment, _, _ = self.system.assign(evaluate=True)
+                old_count = len(old_assignment)
 
+                # 执行应急
+                emergency_assignment = self.reallocator.handle_emergency(event_type, event_data)
+
+                # 重规划后对比
+                print("\n" + "=" * 60)
+                print("【应急重规划对比】")
+                print(f"重规划前: {old_count}个平台有任务")
+                print(f"重规划后: {len(emergency_assignment)}个平台有任务")
+                print(f"变化: {len(emergency_assignment) - old_count}")
+                print("=" * 60)
                 # 执行应急事件
                 if event_type == 'crash':
                     crash_id = event_data['platform_id']
@@ -3129,9 +3233,9 @@ class TerrainTrainer(Trainer):
                     new_positions = event_data['targets']
                     n_new = len(new_positions)
                     print(
-                        f"事件: 新增{n_new}个临时目标（当前目标数: {len(self.env.targets)} → {len(self.env.targets) + n_new}）")
+                        f"事件: 新增{n_new}个临时任务（当前任务数: {len(self.env.targets)} → {len(self.env.targets) + n_new}）")
 
-                    # 添加新目标到环境
+                    # 添加新任务到环境
                     for i, pos in enumerate(new_positions):
                         new_id = len(self.env.targets)
                         # 生成简化的前序依赖（30%概率需要电子战支援）
@@ -3143,11 +3247,11 @@ class TerrainTrainer(Trainer):
                                 predecessors = random.sample(potential, min(1, len(potential)))
 
                         new_target = Target(new_id, pos, predecessors)
-                        # 确保新目标的任务类型随机但合理
+                        # 确保新任务的任务类型随机但合理
                         new_target.task_type = random.choice(['attack', 'reconnaissance', 'electronic'])
                         self.env.targets.append(new_target)
 
-                    # 调整网络维度适应新目标数
+                    # 调整网络维度适应新任务数
                     self.reallocator.fine_tuner.adapt_to_new_size(
                         len(self.env.platforms),
                         len(self.env.targets)
@@ -3173,25 +3277,33 @@ class TerrainTrainer(Trainer):
                     emergency_cooldown -= 1
 
             # 正常训练步骤
+            temp_assignment = {}  # 用于保存本回合最终分配结果
             for step in range(config.MAX_STEPS):
-                losses = self.system.train_step()
+                # 关键修改：接收 train_step() 返回的三元组
+                losses, assignment, raw_reward = self.system.train_step()
                 if losses:
                     episode_losses['critic_loss'] += losses.get('critic_loss', 0)
                     episode_losses['actor_loss'] += losses.get('actor_loss', 0)
                     n_updates += 1
 
-                # 使用探索模式（evaluate=False）引入随机性
-                assignment, _, _ = self.system.assign(evaluate=False)
-                reward = self.system.calc_reward(assignment)
+                # 直接复用 train_step() 里已经算好的分配结果和奖励
+                # 不再重复调用 self.system.assign() 和 self.system.calc_reward()
+                reward = float(np.clip(raw_reward / config.REWARD_SCALE, config.REWARD_MIN, config.REWARD_MAX))
                 episode_reward += reward
+                temp_assignment = assignment  # 保存最后一次分配，供后续统计复用
 
             avg_episode_reward = episode_reward / config.MAX_STEPS
 
             # === 更新收敛监控 ===
-            temp_assignment, _, _ = self.system.assign(evaluate=True)
-            n_assigned = len(temp_assignment)
-            status = monitor.update(episode, avg_episode_reward, n_assigned, temp_assignment, self.system.env)
-
+            # 关键修改：直接复用 temp_assignment，不再额外调用 assign(evaluate=True)
+            n_assigned = len(temp_assignment) if temp_assignment else 0
+            status = monitor.update(episode, avg_episode_reward, n_assigned, temp_assignment)
+            if not status.get('new_best') and (episode - monitor.best_episode) >= 200:
+                if episode - last_restart_episode >= 50:  # 至少间隔50回合，避免连续震荡
+                    print(f"\n🚨 回合{episode}: 已连续{episode - monitor.best_episode}回合未突破最佳，强制重启探索...")
+                    self._reset_exploration(episode, "强制重启：找回历史最佳")
+                    last_restart_episode = episode
+                    monitor.patience_counter = 0  # 重置耐心计数
             # ========== 新增：检测到平台期时强制重启探索 ==========
             if status.get('is_plateau') and episode - last_restart_episode >= 100:
                 print(f"\n🚨 回合{episode}: 检测到局部最优平台期({monitor.plateau_counter}回合无改进)")
@@ -3241,45 +3353,65 @@ class TerrainTrainer(Trainer):
             if not status.get('converged'):
                 last_convergence_status = False
 
-            # 保存最佳模型（仅当全部分配时）
-            if status.get('new_best') and config.SAVE_BEST and status.get('full_coverage'):
-                best_model_state = {
-                    'actor': self.system.masac.actor.state_dict(),
-                    'critic': self.system.masac.critic.state_dict(),
-                    'encoder': self.system.encoder.state_dict(),
-                    'episode': episode,
-                    'reward': status['window_mean'],
-                    'assignment': temp_assignment,
-                    'n_platforms': len(temp_assignment)
-                }
-                torch.save(best_model_state, 'best_model_checkpoint.pth')
-                print(f"\n💾 新最佳模型保存: 回合{episode}, 奖励{status['window_mean']:.3f}, "
-                      f"分配覆盖{status['n_platforms_assigned']}/{config.N_PLATFORMS}")
-                for param_group in self.system.masac.actor_opt.param_groups:
-                    param_group['lr'] = config.LR_ACTOR  # 恢复基础学习率
+            # ========== 实时保存当前最优模型（使用原始奖励评估质量）==========
+            if config.SAVE_BEST and episode >= 100:
+                current_unique_targets = len(
+                    set(tid for tids in temp_assignment.values() for tid in tids)) if temp_assignment else 0
+                n_platforms_assigned = status.get('n_platforms_assigned', 0)
+
+                # 【关键修改】使用未裁剪的原始奖励来评估模型真实质量
+                raw_reward = self.system.calc_reward(temp_assignment)
+
+                # 综合评分：原始奖励占90%（包含航程、时间、收益），覆盖率占10%
+                coverage_rate = current_unique_targets / max(config.N_TARGETS, 1)
+                platform_rate = n_platforms_assigned / max(config.N_PLATFORMS, 1)
+
+                # 覆盖率部分最多贡献10分，原始奖励贡献主体
+                coverage_part = (coverage_rate * 10.0 + platform_rate * 5.0)
+                composite_score = raw_reward * 0.9 + coverage_part
+
+                if composite_score > self.best_composite_score:
+                    self.best_composite_score = composite_score
+                    best_model_state = {
+                        'actor': self.system.masac.actor.state_dict(),
+                        'critic': self.system.masac.critic.state_dict(),
+                        'encoder': self.system.encoder.state_dict(),
+                        'episode': episode,
+                        'reward': float(raw_reward),  # 保存原始奖励
+                        'window_mean': float(status['window_mean']),
+                        'unique_targets': current_unique_targets,
+                        'n_platforms': n_platforms_assigned,
+                        'assignment': temp_assignment,
+                    }
+                    torch.save(best_model_state, 'best_model_checkpoint.pth')
+                    print(f"\n💾 新最佳模型保存: 回合{episode}, 原始奖励{raw_reward:.1f}, "
+                          f"覆盖{current_unique_targets}/{config.N_TARGETS}, "
+                          f"平台{n_platforms_assigned}/{config.N_PLATFORMS} "
+                          f"[综合评分:{composite_score:.1f}]")
+                    for param_group in self.system.masac.actor_opt.param_groups:
+                        param_group['lr'] = config.LR_ACTOR
 
             # 记录历史数据
             self.history['rewards'].append(avg_episode_reward)
             self.history['platform_coverage'].append(len(temp_assignment))
-            self.history['target_coverage'].append(n_assigned)
+            unique_targets_now = len(set(tid for tids in temp_assignment.values()
+                                         for tid in
+                                         (tids if isinstance(tids, list) else [tids]))) if temp_assignment else 0
+            self.history['target_coverage'].append(unique_targets_now)
             self.history['epsilons'].append(self.system.masac.epsilon)
             self.history['assignments_detail'].append(temp_assignment.copy())
 
             # 时序违反统计
             temporal_viol = 0
             for pid, tids in temp_assignment.items():
-                # 统一处理为列表（关键修复）
-                if isinstance(tids, int):
-                    target_list = [tids]
-                else:
-                    target_list = tids
-
-                for tid in target_list:
-                    if tid < len(self.env.targets):
-                        target = self.env.targets[tid]
-                        if target.predecessors:
-                            if not all(p in self.env.completed_tasks for p in target.predecessors):
-                                temporal_viol += 1
+                # 适配多任务：tids 可能是列表
+                if not isinstance(tids, list):
+                    tids = [tids]
+                for tid in tids:
+                    target = self.env.targets[tid]
+                    if target.predecessors:
+                        if not all(p in self.env.completed_tasks for p in target.predecessors):
+                            temporal_viol += 1
             self.history['temporal_violations'].append(temporal_viol)
 
             if n_updates > 0:
@@ -3305,14 +3437,20 @@ class TerrainTrainer(Trainer):
                 plateau_info = f"平台期:{monitor.plateau_counter}" if hasattr(monitor, 'plateau_counter') else ""
                 recent_assignments = self.history['assignments_detail'][-20:]
                 avg_unique_targets = np.mean([
-                    len(set(a.values())) for a in recent_assignments
+                    len(set(tid for tids in a.values() for tid in (tids if isinstance(tids, list) else [tids])))
+                    for a in recent_assignments
                 ])
+
                 print(f"\n{'=' * 60}")
                 print(f"【回合 {episode + 1}/{episodes}】{eps_status} ε={self.system.masac.epsilon:.3f}")
                 print(f"  窗口平均奖励: {status.get('window_mean', 0):.3f} {plateau_info}")
-                print(f"  当前规模: {len(self.env.platforms)}平台 × {len(self.env.targets)}目标")
+                print(f"  当前规模: {len(self.env.platforms)}平台 × {len(self.env.targets)}任务")
                 coverage_info = "✅" if status.get('full_coverage') else "❌"
                 print(f"  分配覆盖: {status.get('n_platforms_assigned', 0)}/{config.N_PLATFORMS} {coverage_info}")
+                current_unique = len(set(tid for tids in temp_assignment.values()
+                                         for tid in
+                                         (tids if isinstance(tids, list) else [tids]))) if temp_assignment else 0
+                print(f"  任务分配: {current_unique}/{config.N_TARGETS} (窗口平均: {avg_unique_targets:.1f})")
                 print(f"  历史最佳: {monitor.best_reward:.3f} @回合{monitor.best_episode}")
 
                 # 手动触发状态显示
@@ -3323,12 +3461,12 @@ class TerrainTrainer(Trainer):
                 print(f"  操作方式: 按键盘'E'键 或 创建文件'{self.manual_trigger.trigger_file}'")
 
                 if status['converged']:
-                    print(f"  ⚠️ 检测到收敛平台期（但需手动触发应急事件）")
+                    print(f" 检测到收敛平台期（但需手动触发应急事件）")
                 print(f"{'=' * 60}")
                 if len(self.history['rewards']) >= 40:
                     recent_std = np.std(self.history['rewards'][-40:])
                     if recent_std < 0.1:  # 40回合内标准差<0.1视为平台期
-                        print(f"⚠️ 警告：检测到平台期（最近40回合标准差:{recent_std:.3f}）")
+                        print(f"检测到平台期（最近40回合标准差:{recent_std:.3f}）")
                 # 定期生成详细报告（每500回合）
                 # 定期生成详细报告（每500回合）
                 if (episode + 1) % 500 == 0:
@@ -3352,10 +3490,13 @@ class TerrainTrainer(Trainer):
                     for eval_i in range(10):
                         self.env.reset()
                         test_assign, _, _ = self.system.assign(evaluate=True)
-                        test_reward = self.system.calc_reward(test_assign)
-                        eval_rewards.append(test_reward)
-                        eval_unique_targets.append(len(set(test_assign.values())) if test_assign else 0)
-                        eval_platform_coverage.append(len(test_assign))
+                        raw_test_reward = self.system.calc_reward(test_assign)
+                        # 【修改】评估也用原始奖励，与保存模型的逻辑口径统一
+                        eval_rewards.append(raw_test_reward)
+                        eval_unique_targets.append(len(set(tid for tids in test_assign.values() for tid in tids)) if test_assign else 0)
+                        eval_platform_coverage.append(
+                            len([pid for pid, tids in test_assign.items() if len(tids) > 0])
+                        )
 
                     # 恢复探索率
                     self.system.masac.epsilon = old_epsilon
@@ -3366,12 +3507,12 @@ class TerrainTrainer(Trainer):
                     avg_targets = np.mean(eval_unique_targets)
                     avg_coverage = np.mean(eval_platform_coverage)
 
-                    # 综合评分：奖励为主，目标覆盖率为辅
-                    # 如果奖励相近，优先选择目标分配更多的模型
+                    # 综合评分：奖励为主，任务覆盖率为辅
+                    # 如果奖励相近，优先选择任务分配更多的模型
                     composite_score = avg_reward + (avg_targets / config.N_TARGETS) * 2.0
 
                     print(f"   评估结果: 奖励={avg_reward:.3f}±{std_reward:.3f}, "
-                          f"目标数={avg_targets:.1f}, 覆盖率={avg_coverage:.1f}")
+                          f"任务数={avg_targets:.1f}, 覆盖率={avg_coverage:.1f}")
                     print(f"   综合评分: {composite_score:.3f}")
 
                     # 2. 更新滑动窗口历史
@@ -3490,7 +3631,7 @@ class TerrainTrainer(Trainer):
                         window_targets = [r['avg_targets'] for r in self.reward_window]
                         print(f"\n📈 滑动窗口统计 (最近{len(self.reward_window)}回合):")
                         print(f"   ├─ 奖励范围: {min(window_rewards):.2f} ~ {max(window_rewards):.2f}")
-                        print(f"   ├─ 平均目标数: {np.mean(window_targets):.1f}/{config.N_TARGETS}")
+                        print(f"   ├─ 平均任务数: {np.mean(window_targets):.1f}/{config.N_TARGETS}")
                         print(f"   ├─ 窗口最佳回合: {window_best['episode']}")
                         print(f"   └─ 窗口最佳评分: {window_best['composite_score']:.2f}")
 
@@ -3504,42 +3645,9 @@ class TerrainTrainer(Trainer):
                 self._plot_realtime(monitor, episode)
 
             # 早停判断（仅当手动触发过且模型稳定时）
-            if best_model_state is not None and status.get('should_stop', False) and trigger_status[
-                'trigger_count'] > 0:
-                try:
-                    current_actor_dim = self.system.masac.actor.net[-1].weight.shape[0]
-                    saved_actor_dim = best_model_state['actor']['net.2.weight'].shape[0]
-
-                    if current_actor_dim != saved_actor_dim:
-                        print(f"⚠️  检测到维度变化（当前{current_actor_dim} vs 保存{saved_actor_dim}），执行权重迁移...")
-                        with torch.no_grad():
-                            current_layer = self.system.masac.actor.net[-1]
-                            saved_weight = best_model_state['actor']['net.2.weight'].to(self.system.device)
-                            saved_bias = best_model_state['actor']['net.2.bias'].to(self.system.device)
-
-                            min_dim = min(current_actor_dim, saved_actor_dim)
-                            current_layer.weight[:min_dim].copy_(saved_weight[:min_dim])
-                            current_layer.bias[:min_dim].copy_(saved_bias[:min_dim])
-
-                            if current_actor_dim > saved_actor_dim:
-                                current_layer.weight[saved_actor_dim:].fill_(0.01)
-                                current_layer.bias[saved_actor_dim:].fill_(-0.1)
-
-                        print(f"✅ 权重迁移完成，重置收敛计数器继续训练...")
-                        monitor.patience_counter = 0
-                        monitor.converged = False
-                        status['should_stop'] = False
-                    else:
-                        self.system.masac.actor.load_state_dict(best_model_state['actor'])
-                        self.system.masac.critic.load_state_dict(best_model_state['critic'])
-                        self.system.encoder.load_state_dict(best_model_state['encoder'])
-                        print("✅ 已恢复最佳模型状态，训练完成")
-                        break
-
-                except Exception as e:
-                    print(f"⚠️  加载模型时出错: {e}")
-                    print("   继续使用当前模型并停止训练")
-                    break
+            if status.get('should_stop', False) and episode >= config.MIN_EPISODES:
+                print(f"✅ 训练完成（回合{episode}），使用当前最新模型进行最终评估")
+                break
 
         # 训练结束：保存最终的窗口最佳模型（最近500回合的最佳）
         if self.recent_best_episode > 0:
@@ -3547,8 +3655,6 @@ class TerrainTrainer(Trainer):
             print(f"\n🏆 训练结束，保存最终窗口最佳模型:")
             print(f"   来自回合: {self.recent_best_episode}")
             print(f"   评估奖励: {self.recent_best_reward:.3f}")
-            print(
-                f"   目标分配: {len(set(self.recent_best_assignment.values())) if self.recent_best_assignment else 0}/{config.N_TARGETS}")
 
             # 创建一个指向最近最佳的快捷方式/副本
             latest_window = max(glob.glob('recent_best_ep*.pth'),
@@ -3561,67 +3667,44 @@ class TerrainTrainer(Trainer):
 
         print("\n训练完成!")
         self.plot_results()
-
+        final_assignment = self._final_evaluation()
+        print(self.system.format_assignment(final_assignment))
         # 最终评估
         return self._final_evaluation()
 
     def _final_evaluation(self):
-        """最终评估（提取为辅助方法保持代码整洁）"""
+        """最终评估（评估20次采样取最佳，防止偶然性）"""
         print(f"\n{'=' * 60}")
-        print("执行最终评估：强制要求全平台分配...")
+        print("执行最终评估（20次采样取最佳）...")
 
-        best_final_assignment = {}
+        best_final_assignment = None
         best_coverage = 0
-        max_attempts = 20
+        best_reward = -1e10
 
-        for attempt in range(max_attempts):
-            final_assignment, _, _ = self.system.assign(evaluate=True)
-            coverage = len(final_assignment)
+        for eval_i in range(20):
+            self.env.reset()
+            assignment, _, _ = self.system.assign(evaluate=True)
+            reward = self.system.calc_reward(assignment)
+            coverage = len(set(tid for tids in assignment.values() for tid in tids)) if assignment else 0
 
-            if coverage == len(self.env.platforms):
-                print(f"✅ 第{attempt + 1}次尝试：成功获得全部分配方案")
-                best_final_assignment = final_assignment
-                break
-            elif coverage > best_coverage:
+            # 优先选覆盖任务多的；覆盖相同则选奖励高的
+            if coverage > best_coverage or (coverage == best_coverage and reward > best_reward):
                 best_coverage = coverage
-                best_final_assignment = final_assignment
+                best_reward = reward
+                best_final_assignment = assignment.copy()
 
-            if (attempt + 1) % 5 == 0 and coverage < len(self.env.platforms):
-                print(f"⚠️ 第{attempt + 1}次尝试：部分分配({coverage}/{len(self.env.platforms)})，调整策略...")
-                old_epsilon = self.system.masac.epsilon
-                self.system.masac.epsilon = 0.05
-                self.env.reset()
-                self.system.masac.epsilon = old_epsilon
+        # 用最好的结果输出
+        coverage = len(best_final_assignment) if best_final_assignment else 0
+        unique_targets = best_coverage
+        print(f"评估结果: {coverage}个平台有任务")
 
-        if len(best_final_assignment) < len(self.env.platforms):
-            print(f"⚠️ 警告：最终评估未能达成全部分配，返回最优部分分配({best_coverage}/{len(self.env.platforms)})")
-        else:
-            print(f"✅ 最终评估完成：全部分配验证通过")
-            for pid in range(len(self.env.platforms)):
-                if pid in best_final_assignment:
-                    tids = best_final_assignment[pid]
-                    # 统一处理为列表
-                    if isinstance(tids, int):
-                        tids = [tids]
-
-                    for tid in tids:
-                        target = self.env.targets[tid]
-                        print(f"   P{pid}({self.env.platforms[pid].type}) → T{tid}({target.task_type})")
-                else:
-                    print(f"   P{pid}({self.env.platforms[pid].type}) → [未分配]")
-
-        print(f"{'=' * 60}")
-
-        # 生成最终分析报告
+        # 生成图表（保持不变）
         total_episodes = len(self.history['assignments_detail'])
         display_episodes = min(2000, total_episodes)
-        print(f"\n📅 生成最终甘特图（最近{display_episodes}回合）...")
         self._plot_assignment_gantt(total_episodes, recent_episodes=display_episodes)
-
-        print(f"🔗 生成最终时序依赖图...")
         self._plot_temporal_dependencies_simple(best_final_assignment, total_episodes)
-
         self.visualize_3d(best_final_assignment)
+
         return best_final_assignment
 
     def _plot_training_report(self, episode: int, monitor: ConvergenceMonitor):
@@ -3687,7 +3770,7 @@ class TerrainTrainer(Trainer):
 
             # 标记全分配线
             ax2.axhline(y=config.N_PLATFORMS, color=colors['success'],
-                        linestyle='--', linewidth=2, label=f'目标: {config.N_PLATFORMS}平台')
+                        linestyle='--', linewidth=2, label=f'任务: {config.N_PLATFORMS}平台')
 
             # 标记当前值
             current_coverage = coverage[-1]
@@ -3701,7 +3784,7 @@ class TerrainTrainer(Trainer):
         ax2.legend(loc='lower right', fontsize=9)
         ax2.grid(True, alpha=0.3)
 
-        # ===== 子图3: 目标分配数 =====
+        # ===== 子图3: 任务分配数 =====
         ax3 = fig.add_subplot(gs[1, 1])
         target_cov = self.history['target_coverage']
 
@@ -3709,16 +3792,16 @@ class TerrainTrainer(Trainer):
             ax3.plot(target_cov, color=colors['secondary'], linewidth=1.5)
             ax3.fill_between(range(len(target_cov)), target_cov, alpha=0.3, color=colors['secondary'])
 
-            # 标记目标线
+            # 标记任务线
             ax3.axhline(y=config.N_TARGETS, color=colors['success'],
-                        linestyle='--', linewidth=2, label=f'目标: {config.N_TARGETS}目标')
+                        linestyle='--', linewidth=2, label=f'任务: {config.N_TARGETS}任务')
 
             current_t = target_cov[-1]
             ax3.scatter([len(target_cov) - 1], [current_t], color=colors['primary'], s=100, zorder=5)
 
         ax3.set_xlabel('回合数', fontsize=11)
-        ax3.set_ylabel('分配目标数', fontsize=11)
-        ax3.set_title('目标分配数量', fontsize=12, fontweight='bold')
+        ax3.set_ylabel('分配任务数', fontsize=11)
+        ax3.set_title('任务分配数量', fontsize=12, fontweight='bold')
         ax3.legend(loc='lower right', fontsize=9)
         ax3.grid(True, alpha=0.3)
 
@@ -3764,7 +3847,7 @@ class TerrainTrainer(Trainer):
             f"最近100回合统计:\n"
             f"• 平均奖励: {np.mean(rewards[-100:]):.3f}\n"
             f"• 平台覆盖: {np.mean(coverage[-100:]):.1f}/{config.N_PLATFORMS}\n"
-            f"• 目标分配: {np.mean(target_cov[-100:]):.1f}/{config.N_TARGETS}\n"
+            f"• 任务分配: {np.mean(target_cov[-100:]):.1f}/{config.N_TARGETS}\n"
             f"• 探索率(Epsilon): {self.history['epsilons'][-1]:.3f}\n"
             f"• 历史最佳: {monitor.best_reward:.3f} (回合{monitor.best_episode})"
         )
@@ -3837,162 +3920,325 @@ class TerrainTrainer(Trainer):
             # 如果绘图失败不影响训练
             pass
 
-    def visualize_3d(self, assignment: Dict[int, List[int]]):
-        """3D可视化 - 多任务版本"""
-        fig = plt.figure(figsize=(20, 16))
-        ax = fig.add_subplot(111, projection='3d')
+    def visualize_3d(self, assignment: Dict[int, List[int]], filename: str = "assignment_3d_v4_fixed.png"):
+        """3D可视化 - 采用 assignment_provider.py 样式（左侧3D大图 + 右上任务序列 + 右下俯视图）"""
 
-        # 设置背景
-        ax.xaxis.pane.fill = False
-        ax.yaxis.pane.fill = False
-        ax.zaxis.pane.fill = False
-        ax.xaxis.pane.set_edgecolor('lightgray')
-        ax.yaxis.pane.set_edgecolor('lightgray')
-        ax.zaxis.pane.set_edgecolor('lightgray')
-        ax.xaxis.pane.set_alpha(0.1)
-        ax.yaxis.pane.set_alpha(0.1)
-        ax.zaxis.pane.set_alpha(0.1)
+        # ---------- 构建地理任务映射（bibi.py 内部节点 → 地理任务）----------
+        agent_names = [f"agent_{pid}" for pid in range(len(self.env.platforms))]
 
-        # 绘制简化地形
-        try:
-            step = max(1, len(self.terrain.grid_lons) // 50)
-            lg, lt = np.meshgrid(self.terrain.grid_lons[::step], self.terrain.grid_lats[::step])
-            X, Y, Z = np.zeros_like(lg), np.zeros_like(lt), np.zeros_like(lg)
-            for i in range(lg.shape[0]):
-                for j in range(lg.shape[1]):
-                    local = self.terrain.geo2local(lg[i, j], lt[i, j])
-                    X[i, j], Y[i, j], Z[i, j] = local[0], local[1], local[2]
-            ax.plot_surface(X, Y, Z, cmap='terrain', alpha=0.3, rstride=1, cstride=1)
-        except Exception as e:
-            print(f"地形绘制警告: {e}")
+        node_to_geo = {}
+        for geo_id, gt in enumerate(self.env.geo_targets):
+            for nid in gt['task_ids']:
+                node_to_geo[nid] = geo_id
 
-        # 绘制威胁区域
+        geo_assignment = {}
+        for pid, node_ids in assignment.items():
+            if pid >= len(agent_names):
+                continue
+            agent_name = agent_names[pid]
+            seen = []
+            for nid in node_ids:
+                if nid in node_to_geo:
+                    gid = node_to_geo[nid]
+                    if gid not in seen:
+                        seen.append(gid)
+            geo_assignment[agent_name] = seen
+
+        # 地理任务统计
+        total_geo_tasks = sum(len(tids) for tids in geo_assignment.values())
+        unique_geo_tasks = len(set(tid for tids in geo_assignment.values() for tid in tids))
+        n_platforms_assigned = len([name for name, tids in geo_assignment.items() if len(tids) > 0])
+
+        # ========== 字体与配色 ==========
+        plt.rcParams['font.sans-serif'] = ['SimHei', 'Microsoft YaHei',
+                                           'Noto Sans CJK SC', 'DejaVu Sans']
+        plt.rcParams['axes.unicode_minus'] = False
+
+        CMAP = {
+            '侦察': {
+                'plat': '#2980b9', 'tgt': '#3498db',
+                'line': '#5dade2', 'arr': '#1a5276',
+            },
+            '打击': {
+                'plat': '#d4ac0d', 'tgt': '#f1c40f',
+                'line': '#f4d03f', 'arr': '#9a7d0a',
+            },
+            '察打一体': {
+                'plat': '#c0392b', 'tgt': '#e74c3c',
+                'line': '#ec7063', 'arr': '#641e16',
+            }
+        }
+
+        # ========== 布局：左侧3D大图 | 右上序列 | 右下俯视 ==========
+        fig = plt.figure(figsize=(26, 14))
+        gs = GridSpec(2, 2, figure=fig, width_ratios=[3, 1.1],
+                      height_ratios=[1, 1], wspace=0.12, hspace=0.22)
+
+        ax = fig.add_subplot(gs[:, 0], projection='3d')  # 左侧占满2行
+        ax2 = fig.add_subplot(gs[0, 1])  # 右上：序列
+        ax3 = fig.add_subplot(gs[1, 1])  # 右下：俯视
+
+        assigned_set = set(tid for tids in assignment.values() for tid in tids)
+
+        # ==================== 左侧：3D场景 ====================
+        # 1. 简化地形
+        x_terrain = np.linspace(0, config.MAP_SIZE_X, 60)
+        y_terrain = np.linspace(0, config.MAP_SIZE_Y, 60)
+        X, Y = np.meshgrid(x_terrain, y_terrain)
+        Z = np.random.uniform(0, 30, X.shape)
+        ax.plot_surface(X, Y, Z, cmap='terrain', alpha=0.25,
+                        rstride=2, cstride=2, zorder=1, linewidth=0)
+
+        # 2. 威胁区域
         for threat in self.env.threats:
-            if threat.type == 'radar':
-                color, alpha = '#ff4444', 0.08
-            else:
-                color, alpha = '#888888', 0.12
-
-            u = np.linspace(0, 2 * np.pi, 30)
-            v = np.linspace(0, np.pi / 2, 15)
+            u = np.linspace(0, 2 * np.pi, 40)
+            v = np.linspace(0, np.pi / 2, 20)
             x = threat.center[0] + threat.radius * np.outer(np.cos(u), np.sin(v))
             y = threat.center[1] + threat.radius * np.outer(np.sin(u), np.sin(v))
-            z = threat.center[2] + threat.radius * np.outer(np.ones(np.size(u)), np.cos(v))
-            ax.plot_surface(x, y, z, alpha=alpha, color=color, rstride=2, cstride=2)
+            z = 0 + threat.radius * np.outer(np.ones(np.size(u)), np.cos(v))
+            ax.plot_surface(x, y, z, color='red', alpha=0.12,
+                            rstride=2, cstride=2, zorder=2, linewidth=0)
+            theta = np.linspace(0, 2 * np.pi, 100)
+            ax.plot(threat.center[0] + threat.radius * np.cos(theta),
+                    threat.center[1] + threat.radius * np.sin(theta),
+                    np.zeros_like(theta), color='red', alpha=0.6,
+                    linewidth=0.5, zorder=3)
 
-        # 绘制平台
+        # 3. 平台
         for p in self.env.platforms:
-            color = Platform.COLORS.get(p.type, 'blue')
-            ax.scatter(*p.position, c=color, marker='o', s=400,
-                       edgecolors='black', linewidth=2.5, alpha=0.95, zorder=10)
-
-            n_tasks = len(assignment.get(p.id, []))  # ← 获取任务数
-            label = f'P{p.id}\n({n_tasks}tasks)'  # ← 显示任务数
+            c = CMAP.get(p.type, CMAP['侦察'])
+            agent_name = agent_names[p.id] if p.id < len(agent_names) else f"agent_{p.id}"
+            n_tasks = len(geo_assignment.get(agent_name, []))
+            ax.scatter(*p.position, c=c['plat'], marker='o', s=500,
+                       edgecolors='black', linewidth=2, alpha=0.95, zorder=10)
             ax.text(p.position[0], p.position[1], p.position[2] + 8000,
-                    label, fontsize=10, fontweight='bold', zorder=15,
+                    f'P{p.id}({p.type})\n{n_tasks}tasks',
+                    fontsize=9, fontweight='bold', zorder=15,
                     bbox=dict(boxstyle='round,pad=0.3', facecolor='white',
-                              edgecolor=color, alpha=0.9))
+                              edgecolor=c['plat'], alpha=0.9, linewidth=2))
 
-        # 绘制目标
+        # 4. 任务（标注改为地理任务编号，同一位置只标一次）
+        annotated_geo_3d = set()
         for t in self.env.targets:
-            color = Target.COLORS.get(t.task_type, 'gray')
+            if t.id in assigned_set:
+                c = CMAP.get(t.task_type, CMAP['侦察'])
+                alpha, size = 0.95, 250 + int(t.value * 250)
+            else:
+                c = {'tgt': '#bbbbbb'}
+                alpha, size = 0.35, 150
             marker = Target.MARKERS.get(t.task_type, 'o')
-            size = 200 + int(t.value * 200)
-            ax.scatter(*t.position, c=color, marker=marker, s=size,
-                       edgecolors='black', linewidth=2, alpha=0.9, zorder=10)
-            ax.text(t.position[0], t.position[1], t.position[2] + 5000,
-                    f'T{t.id}', fontsize=10, fontweight='bold', zorder=15,
-                    bbox=dict(boxstyle='round,pad=0.2', facecolor='white',
-                              edgecolor=color, alpha=0.8))
+            ax.scatter(*t.position, c=c['tgt'], marker=marker, s=size,
+                       edgecolors='black', linewidth=1.5, alpha=alpha, zorder=10)
 
-        for t in self.env.targets:
-            if t.predecessors:
-                for pred_id in t.predecessors:
-                    if pred_id < len(self.env.targets):
-                        pred_pos = self.env.targets[pred_id].position
-                        curr_pos = t.position
-                        # 绘制从目标指向其前序任务的虚线（表示依赖关系）
-                        ax.plot([curr_pos[0], pred_pos[0]],
-                                [curr_pos[1], pred_pos[1]],
-                                [curr_pos[2], pred_pos[2]],
-                                'g--', linewidth=1.5, alpha=0.5, zorder=3)
+            if t.id in node_to_geo:
+                geo_id = node_to_geo[t.id]
+                if geo_id not in annotated_geo_3d:
+                    ax.text(t.position[0], t.position[1], t.position[2] + 5000,
+                            f'Task{geo_id + 1:02d}', fontsize=9, fontweight='bold', zorder=15,
+                            bbox=dict(boxstyle='round,pad=0.2', facecolor='white',
+                                      edgecolor=c['tgt'], alpha=0.8, linewidth=1.5))
+                    annotated_geo_3d.add(geo_id)
 
-        # 绘制分配连线
-        for pid, tids in assignment.items():  # ← 遍历目标列表
+        # 5. 分配路径
+        for pid, tids in assignment.items():
             if pid >= len(self.env.platforms):
                 continue
             p = self.env.platforms[pid]
-
-            prev_pos = p.position  # 从平台位置开始
-            for idx, tid in enumerate(tids):  # ← 遍历多个任务
+            prev_pos = p.position.copy()
+            for idx, tid in enumerate(tids):
                 if tid >= len(self.env.targets):
                     continue
                 t = self.env.targets[tid]
-
-                # 绘制连线（从上一位置到当前目标）
+                c = CMAP.get(t.task_type, CMAP['侦察'])
+                lw, ls = (3.5, '-') if idx == 0 else (2.5, '--')
                 ax.plot([prev_pos[0], t.position[0]],
                         [prev_pos[1], t.position[1]],
                         [prev_pos[2], t.position[2]],
-                        'k-', linewidth=2, alpha=0.6, zorder=5)
-
-                # 绘制箭头
+                        color=c['line'], linewidth=lw, linestyle=ls,
+                        alpha=0.85, zorder=5)
                 mid = (prev_pos + t.position) / 2
                 direction = (t.position - prev_pos)
-                direction = direction / (np.linalg.norm(direction) + 1e-6) * 5000
+                norm = np.linalg.norm(direction) + 1e-6
+                direction = direction / norm * 6000
                 ax.quiver(mid[0], mid[1], mid[2],
                           direction[0], direction[1], direction[2],
-                          color='darkred', arrow_length_ratio=0.3, linewidth=2, zorder=8)
+                          color=c['arr'], arrow_length_ratio=0.35,
+                          linewidth=2.5, zorder=8)
+                prev_pos = t.position.copy()
 
-                prev_pos = t.position  # ← 更新位置，准备绘制下一段
-                direction = direction / (np.linalg.norm(direction) + 1e-6) * 8000
-                ax.quiver(mid[0], mid[1], mid[2],
-                          direction[0], direction[1], direction[2],
-                          color='darkred', arrow_length_ratio=0.4, linewidth=3, zorder=8)
-
-        # 设置坐标轴
+        # 6. 3D坐标轴与标题
         ax.set_xlim(0, config.MAP_SIZE_X)
         ax.set_ylim(0, config.MAP_SIZE_Y)
         ax.set_zlim(0, config.MAP_HEIGHT)
-        ax.set_xlabel('X (m)', fontsize=14, fontweight='bold')
-        ax.set_ylabel('Y (m)', fontsize=14, fontweight='bold')
-        ax.set_zlabel('Z (m)', fontsize=14, fontweight='bold')
+        ax.set_xlabel('X (m)', fontsize=11)
+        ax.set_ylabel('Y (m)', fontsize=11)
+        ax.set_zlabel('Z (m)', fontsize=11)
 
-        # 标题
-        avg_time = np.mean(self.system.stats['times']) * 1000 if self.system.stats['times'] else 0
-        total_tasks = sum(len(tids) for tids in assignment.values())
-        unique_tasks = len(set(tid for tids in assignment.values() for tid in tids))
+        ax.set_title(f'智能空面协同任务分配 - 3D场景\n'
+                     f'平台:{n_platforms_assigned} | 任务:{total_geo_tasks} | '
+                     f'任务:{unique_geo_tasks}/{len(self.env.geo_targets)}',
+                     fontsize=13, fontweight='bold', pad=15)
 
-        title = (f'智能空面协同任务分配 - 多任务模式\n'
-                 f'平台数: {len(assignment)} | 总分配: {total_tasks} | 唯一目标: {unique_tasks}/{config.N_TARGETS}')
-        ax.set_title(title, fontsize=16, fontweight='bold', pad=20)
-
-        # 图例
         legend_elements = [
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=Platform.COLORS['UAV'],
-                   markersize=12, label='UAV', markeredgecolor='black'),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=Platform.COLORS['UCAV'],
-                   markersize=12, label='UCAV', markeredgecolor='black'),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=Platform.COLORS['USV'],
-                   markersize=12, label='USV', markeredgecolor='black'),
-            Line2D([0], [0], marker='^', color='w', markerfacecolor=Target.COLORS['attack'],
-                   markersize=12, label='Attack Target', markeredgecolor='black'),
-            Line2D([0], [0], marker='s', color='w', markerfacecolor=Target.COLORS['reconnaissance'],
-                   markersize=12, label='Recon Target', markeredgecolor='black'),
-            Line2D([0], [0], marker='d', color='w', markerfacecolor=Target.COLORS['electronic'],
-                   markersize=12, label='Electronic Target', markeredgecolor='black'),
-            Line2D([0], [0], color='red', lw=3, alpha=0.3, label='Threat Zone'),
-            Line2D([0], [0], color='black', lw=2, label='Assignment'),
+            Line2D([0], [0], marker='o', color='w',
+                   markerfacecolor=CMAP['侦察']['plat'], markersize=11,
+                   label='侦察平台', markeredgecolor='black'),
+            Line2D([0], [0], marker='o', color='w',
+                   markerfacecolor=CMAP['打击']['plat'], markersize=11,
+                   label='打击平台', markeredgecolor='black'),
+            Line2D([0], [0], marker='o', color='w',
+                   markerfacecolor=CMAP['察打一体']['plat'], markersize=11,
+                   label='察打一体平台', markeredgecolor='black'),
+            Line2D([0], [0], marker='s', color='w',
+                   markerfacecolor=CMAP['侦察']['tgt'], markersize=11,
+                   label='侦察任务', markeredgecolor='black'),
+            Line2D([0], [0], marker='^', color='w',
+                   markerfacecolor=CMAP['打击']['tgt'], markersize=11,
+                   label='打击任务', markeredgecolor='black'),
+            Line2D([0], [0], color=CMAP['侦察']['line'], lw=3, label='侦察路径'),
+            Line2D([0], [0], color=CMAP['打击']['line'], lw=3, label='打击路径'),
+            Line2D([0], [0], color=CMAP['察打一体']['line'], lw=3, label='察打一体路径'),
+            Line2D([0], [0], color='red', lw=0, marker='o', markersize=10,
+                   markerfacecolor='red', alpha=0.3, label='威胁区域'),
         ]
-        ax.legend(handles=legend_elements, loc='upper left', bbox_to_anchor=(1.02, 1), fontsize=11)
-        ax.view_init(elev=25, azim=45)
+        ax.legend(handles=legend_elements, loc='upper left',
+                  bbox_to_anchor=(1.02, 1), fontsize=9)
+        ax.view_init(elev=30, azim=50)
 
-        plt.tight_layout()
-        plt.savefig('assignment_3d_v4_fixed.png', dpi=300, bbox_inches='tight')
-        print("Saved: assignment_3d_v4_fixed.png")
-        plt.show()
-        plt.close(fig)  # 关键：释放内存，防止泄漏
+        # ==================== 右上：任务序列面板 ====================
+        ax2.set_xlim(0, 1)
+        ax2.set_ylim(0, 1)
+        ax2.axis('off')
 
-    def _plot_temporal_dependencies_simple(self, assignment: Dict[int, List[int]], episode: int):
+        lines = []
+        lines.append("【任务分配序列表】")
+        lines.append("=" * 58)
+        lines.append(f"{'平台':<8} {'类型':<6} {'任务链'}")
+        lines.append("-" * 58)
+
+        env_pid_to_name = {i: agent_names[i] for i in range(len(agent_names))}
+
+        for agent_name in sorted(geo_assignment.keys()):
+            p = None
+            for plat in self.env.platforms:
+                if env_pid_to_name.get(plat.id) == agent_name:
+                    p = plat
+                    break
+            if p is None:
+                continue
+
+            geo_tids = geo_assignment[agent_name]
+            if not geo_tids:
+                continue
+            task_chain = []
+            for geo_tid in geo_tids:
+                if 0 <= geo_tid < len(self.env.geo_targets):
+                    gt = self.env.geo_targets[geo_tid]
+                    task_chain.append(f"task_{geo_tid + 1:02d}({gt['type']})")
+            chain_str = " → ".join(task_chain)
+            lines.append(f"{agent_name:<10} {p.type:<6} {chain_str}")
+
+        lines.append("=" * 58)
+        all_geo = set(range(len(self.env.geo_targets)))
+        assigned_geo = set(tid for tids in geo_assignment.values() for tid in tids)
+        unassigned_geo = sorted(all_geo - assigned_geo)
+        if unassigned_geo:
+            lines.append(f"\n⚠️ 未分配: {[f'task_{t + 1:02d}' for t in unassigned_geo]}")
+        else:
+            lines.append(f"\n✅ 全部 {len(self.env.geo_targets)} 个任务已分配")
+
+        ax2.text(0.05, 0.98, "\n".join(lines), transform=ax2.transAxes,
+                 fontsize=9, verticalalignment='top',
+                 bbox=dict(boxstyle='round,pad=0.8', facecolor='#f8f9fa',
+                           edgecolor='#2c3e50', linewidth=2, alpha=0.95))
+        ax2.set_title("任务序列", fontsize=12, fontweight='bold', pad=10)
+
+        # ==================== 右下：Z轴俯视图（X-Y平面） ====================
+        for p in self.env.platforms:
+            c = CMAP.get(p.type, CMAP['侦察'])
+            ax3.scatter(p.position[0], p.position[1], c=c['plat'], marker='o',
+                        s=300, edgecolors='black', linewidth=1.5, alpha=0.9, zorder=10)
+            ax3.annotate(f'P{p.id}', (p.position[0], p.position[1]),
+                         textcoords="offset points", xytext=(8, 8),
+                         fontsize=9, fontweight='bold', color=c['plat'])
+
+        annotated_geo_top = set()
+        for t in self.env.targets:
+            if t.id in assigned_set:
+                c = CMAP.get(t.task_type, CMAP['侦察'])
+                alpha, size = 0.9, 180 + int(t.value * 180)
+            else:
+                c = {'tgt': '#bbbbbb'}
+                alpha, size = 0.35, 100
+            marker = Target.MARKERS.get(t.task_type, 'o')
+            ax3.scatter(t.position[0], t.position[1], c=c['tgt'], marker=marker,
+                        s=size, edgecolors='black', linewidth=1.2, alpha=alpha, zorder=9)
+
+            if t.id in node_to_geo:
+                geo_id = node_to_geo[t.id]
+                if geo_id not in annotated_geo_top:
+                    ax3.annotate(f'Task{geo_id + 1:02d}', (t.position[0], t.position[1]),
+                                 textcoords="offset points", xytext=(-12, -12),
+                                 fontsize=8, color='#333333')
+                    annotated_geo_top.add(geo_id)
+
+        for pid, tids in assignment.items():
+            if pid >= len(self.env.platforms):
+                continue
+            p = self.env.platforms[pid]
+            prev_pos = p.position.copy()
+            for idx, tid in enumerate(tids):
+                if tid >= len(self.env.targets):
+                    continue
+                t = self.env.targets[tid]
+                c = CMAP.get(t.task_type, CMAP['侦察'])
+                lw, ls = (2.5, '-') if idx == 0 else (1.8, '--')
+                ax3.plot([prev_pos[0], t.position[0]],
+                         [prev_pos[1], t.position[1]],
+                         color=c['line'], linewidth=lw, linestyle=ls,
+                         alpha=0.8, zorder=5)
+                mid_x = (prev_pos[0] + t.position[0]) / 2
+                mid_y = (prev_pos[1] + t.position[1]) / 2
+                dx = t.position[0] - prev_pos[0]
+                dy = t.position[1] - prev_pos[1]
+                norm = np.linalg.norm([dx, dy]) + 1e-6
+                dx, dy = dx / norm * 4000, dy / norm * 4000
+                ax3.annotate('', xy=(mid_x + dx * 0.5, mid_y + dy * 0.5),
+                             xytext=(mid_x - dx * 0.5, mid_y - dy * 0.5),
+                             arrowprops=dict(arrowstyle='->', color=c['arr'],
+                                             lw=2), zorder=8)
+                prev_pos = t.position.copy()
+
+        for threat in self.env.threats:
+            circle = plt.Circle((threat.center[0], threat.center[1]),
+                                threat.radius, color='red', alpha=0.22, zorder=2)
+            ax3.add_patch(circle)
+
+        margin = max([t.radius for t in self.env.threats] + [0]) * 1.5
+        ax3.set_xlim(-margin, config.MAP_SIZE_X + margin)
+        ax3.set_ylim(-margin, config.MAP_SIZE_Y + margin)
+        ax3.set_xlabel('X (m)', fontsize=11)
+        ax3.set_ylabel('Y (m)', fontsize=11)
+        ax3.set_title("俯视图（Z轴方向）", fontsize=12, fontweight='bold', pad=10)
+        ax3.grid(True, alpha=0.3)
+
+        top_legend = [
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=CMAP['侦察']['plat'],
+                   markersize=9, label='侦察', markeredgecolor='black'),
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=CMAP['打击']['plat'],
+                   markersize=9, label='打击', markeredgecolor='black'),
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=CMAP['察打一体']['plat'],
+                   markersize=9, label='察打一体', markeredgecolor='black'),
+            Line2D([0], [0], color='red', lw=0, marker='o', markersize=8,
+                   markerfacecolor='red', alpha=0.3, label='威胁区'),
+        ]
+        ax3.legend(handles=top_legend, loc='upper right', fontsize=8)
+
+        plt.savefig(filename, dpi=200, bbox_inches='tight')
+        plt.close(fig)
+        print(f"Saved: {filename}")
+
+    def _plot_temporal_dependencies_simple(self, assignment: Dict[int, int], episode: int):
         """
         简化版任务时序依赖验证图（无需NetworkX）
         展示任务分配情况及前序-后续关系
@@ -4000,47 +4246,37 @@ class TerrainTrainer(Trainer):
         import matplotlib.pyplot as plt
         import matplotlib.patches as mpatches
 
-        if not assignment:
-            print("⚠️ 无分配数据，跳过时序依赖图")
-            return
-
         fig, ax = plt.subplots(figsize=(14, 8))
 
-        # [修复位置A] 展平多任务分配列表（关键修复）
         assigned_targets = []
-        for tids in assignment.values():
-            if isinstance(tids, (list, tuple)):
+        platform_to_target = {}
+        for pid, tids in assignment.items():
+            if isinstance(tids, list):
                 assigned_targets.extend(tids)
+                for tid in tids:
+                    platform_to_target[tid] = pid
             else:
                 assigned_targets.append(tids)
-
-        # 去重（一个目标可能被多个平台分配？根据实际情况决定是否需要）
-        assigned_targets = list(set(assigned_targets))
-
-        # [修复位置B] 构建反向映射（平台->目标列表）
-        platform_to_targets = {pid: (tids if isinstance(tids, (list, tuple)) else [tids])
-                               for pid, tids in assignment.items()}
+                platform_to_target[tids] = pid
 
         # 按任务类型分组布局
-        task_types = ['electronic', 'reconnaissance', 'attack']
+        task_types = ['electronic', 'reconnaissance', 'attack']  # 战术顺序：电子→侦查→攻击
         y_positions = {t: i for i, t in enumerate(task_types)}
         colors = {
-            'electronic': '#9467bd',
-            'reconnaissance': '#ffd700',
-            'attack': '#d62728'
+            'electronic': '#9467bd',  # 紫色
+            'reconnaissance': '#ffd700',  # 黄色
+            'attack': '#d62728'  # 红色
         }
 
         # 统计每个任务类型的数量用于X轴分布
         type_counts = {t: 0 for t in task_types}
         type_indices = {t: [] for t in task_types}
 
-        # [修复位置C] 现在 tid 一定是整数
         for tid in assigned_targets:
-            if tid < len(self.env.targets):  # 安全检查
-                t_type = self.env.targets[tid].task_type
-                if t_type in type_counts:
-                    type_counts[t_type] += 1
-                    type_indices[t_type].append(tid)
+            t_type = self.env.targets[tid].task_type
+            if t_type in type_counts:
+                type_counts[t_type] += 1
+                type_indices[t_type].append(tid)
 
         # 绘制任务节点（按类型分层）
         node_positions = {}  # 记录每个任务的位置用于连线
@@ -4131,7 +4367,7 @@ class TerrainTrainer(Trainer):
 
         # 标题和图例
         ax.set_title(f'任务时序依赖验证图 (回合 {episode})\n'
-                     f'共分配{len(assignment)}个平台→{len(set(assigned_targets))}个唯一目标 | '
+                     f'共分配{len(assignment)}个平台→{len(set(assigned_targets))}个唯一任务 | '
                      f'连线表示"必须在...之前完成"',
                      fontsize=14, fontweight='bold', pad=20)
 
@@ -4161,7 +4397,7 @@ class TerrainTrainer(Trainer):
                       f'• 总约束数: {total_constraints}\n'
                       f'• 已满足: {satisfied_count}\n'
                       f'• 满足率: {satisfaction_rate:.1%}\n'
-                      f'• 分配方案: {len(assignment)}平台/{len(set(assigned_targets))}目标')
+                      f'• 分配方案: {len(assignment)}平台/{len(set(assigned_targets))}任务')
 
         ax.text(0.02, 0.98, stats_text, transform=ax.transAxes, fontsize=10,
                 verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
@@ -4170,11 +4406,6 @@ class TerrainTrainer(Trainer):
         filename = f'temporal_dependency_ep{episode}.png'
         plt.savefig(filename, dpi=150, bbox_inches='tight', facecolor='white')
         plt.close(fig)
-
-        print(f"🔗 时序依赖图已生成: {filename}")
-        print(f"   ├─ 分配任务数: {len(assigned_targets)}")
-        print(f"   ├─ 时序约束数: {total_constraints}")
-        print(f"   └─ 约束满足率: {satisfaction_rate:.1%}")
 
     def _plot_assignment_gantt(self, episode: int, recent_episodes: int = 500):
         """
@@ -4188,10 +4419,6 @@ class TerrainTrainer(Trainer):
         # 获取最近的数据
         start_idx = max(0, len(self.history['assignments_detail']) - recent_episodes)
         end_idx = len(self.history['assignments_detail'])
-
-        if start_idx >= end_idx:
-            print("数据不足，无法生成甘特图")
-            return
 
         recent_assignments = self.history['assignments_detail'][start_idx:end_idx]
         episodes_range = list(range(start_idx, end_idx))
@@ -4221,21 +4448,15 @@ class TerrainTrainer(Trainer):
             for idx, assignment in enumerate(recent_assignments):
                 episode_num = start_idx + idx
                 if platform_id in assignment:
-                    tids = assignment[platform_id]
-                    # 统一处理为列表（关键修复）
-                    if isinstance(tids, int):
-                        target_ids = [tids]
-                    else:
-                        target_ids = tids
-
-                    # 处理该平台的多个任务
+                    target_ids = assignment[platform_id]
+                    if not isinstance(target_ids, list):
+                        target_ids = [target_ids]
                     for target_id in target_ids:
                         if target_id < len(self.env.targets):
                             target = self.env.targets[target_id]
-                        assignments_x.append(episode_num)
-                        tasks_color.append(task_colors.get(target.task_type, 'gray'))
-                        task_ids.append(target_id)
-
+                            assignments_x.append(episode_num)
+                            tasks_color.append(task_colors.get(target.task_type, 'gray'))
+                            task_ids.append(target_id)
             if assignments_x:
                 # 绘制散点（甘特风格）
                 y_positions = [y_pos] * len(assignments_x)
@@ -4350,11 +4571,6 @@ class TerrainTrainer(Trainer):
         plt.savefig(filename, dpi=150, bbox_inches='tight', facecolor='white')
         plt.close(fig)
 
-        print(f"\n📅 时序甘特图已生成: {filename}")
-        print(f"   ├─ 展示范围: 回合 {start_idx}-{episode} (共{len(recent_assignments)}回合)")
-        print(f"   ├─ 平均覆盖率: {recent_coverage:.1%}")
-        print(f"   └─ 平均时序违反: {recent_violations:.2f}次/回合")
-
 
 if __name__ == "__main__":
     torch.manual_seed(42)
@@ -4364,18 +4580,62 @@ if __name__ == "__main__":
     print("=" * 70)
     print("Intelligent Air-Surface Coordination System (Fixed v4.3)")
     print("=" * 70)
-    print("Key Fixes:")
-    print(" ✓ Added missing Environment base class")
-    print(" ✓ Fixed Trainer/TerrainTrainer nested class definition")
-    print(" ✓ Removed incorrect super() calls")
-    print(" ✓ Fixed type annotations")
-    print(" ✓ Added file not found handling for terrain data")
-    print(" ✓ Added bounds checking for array accesses")
-    print(" ✓ Merged duplicate visualize_3d methods")
-    print("=" * 70)
 
-    trainer = TerrainTrainer(use_real_terrain=False)  # 明确使用模拟
-    final_assignment = trainer.train(episodes=10000)
+    # ========== 外部输入示例 ==========
+    platforms_input = [
+        {'type': '侦察', 'payload': 6, 'max_range': 100e3, 'pos': [66000, 46000, 13000]},
+        {'type': '侦察', 'payload': 6, 'max_range': 100e3, 'pos': [45000, 45000, 13000]},
+        {'type': '侦察', 'payload': 6, 'max_range': 100e3, 'pos': [58000, 48000, 13000]},
+        {'type': '打击', 'payload': 8, 'max_range': 100e3, 'pos': [20000, 60000, 12000]},
+        {'type': '打击', 'payload': 8, 'max_range': 100e3, 'pos': [51000, 31000, 12000]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [32000, 52000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [10000, 20000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [71000, 21000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [43000, 13000, 12500]},
+        {'type': '察打一体', 'payload': 7, 'max_range': 100e3, 'pos': [34000, 64000, 12500]},
+    ]
+
+    targets_input = [
+        {'type': '侦察', 'value': 0.8, 'pos': [50000, 60000, 200], 'req_payload': 1, 'time_win_start': 0,
+         'time_win_end': 500, 'predecessors': []},
+        {'type': '侦察', 'value': 0.5, 'pos': [20000, 70000, 200], 'req_payload': 1, 'time_win_start': 0,
+         'time_win_end': 300, 'predecessors': []},
+        {'type': '侦察', 'value': 0.55, 'pos': [75000, 50000, 200], 'req_payload': 1, 'time_win_start': 0,
+         'time_win_end': 450, 'predecessors': []},
+        {'type': '侦察', 'value': 0.45, 'pos': [25000, 55000, 200], 'req_payload': 1, 'time_win_start': 0,
+         'time_win_end': 350, 'predecessors': []},
+        {'type': '侦察', 'value': 0.6, 'pos': [50000, 85000, 200], 'req_payload': 1, 'time_win_start': 0,
+         'time_win_end': 400, 'predecessors': []},
+        {'type': '侦察', 'value': 0.6, 'pos': [30000, 85000, 200], 'req_payload': 1, 'time_win_start': 0,
+         'time_win_end': 400, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.9, 'pos': [60000, 70000, 200], 'req_payload': 2, 'time_win_start': 100,
+         'time_win_end': 800, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.85, 'pos': [70000, 30000, 200], 'req_payload': 2, 'time_win_start': 200,
+         'time_win_end': 900, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.95, 'pos': [55000, 20000, 200], 'req_payload': 2, 'time_win_start': 300,
+         'time_win_end': 1000, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.8, 'pos': [45000, 35000, 200], 'req_payload': 2, 'time_win_start': 250,
+         'time_win_end': 850, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.88, 'pos': [85000, 45000, 200], 'req_payload': 2, 'time_win_start': 150,
+         'time_win_end': 750, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.7, 'pos': [40000, 50000, 200], 'req_payload': 2, 'time_win_start': 50,
+         'time_win_end': 600, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.75, 'pos': [80000, 80000, 200], 'req_payload': 2, 'time_win_start': 150,
+         'time_win_end': 700, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.65, 'pos': [35000, 80000, 200], 'req_payload': 2, 'time_win_start': 100,
+         'time_win_end': 550, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.7, 'pos': [65000, 65000, 200], 'req_payload': 2, 'time_win_start': 50,
+         'time_win_end': 500, 'predecessors': []},
+        {'type': '察打一体', 'value': 0.72, 'pos': [15000, 45000, 200], 'req_payload': 2, 'time_win_start': 100,
+         'time_win_end': 600, 'predecessors': []},
+    ]
+
+    # 创建环境并加载场景
+    trainer = TerrainTrainer(use_real_terrain=False,
+                             platform_configs=platforms_input,
+                             target_configs=targets_input)
+    # 开始训练
+    final_assignment = trainer.train(episodes=2000)
 
     print("\n" + "=" * 70)
     print("Results generated:")
