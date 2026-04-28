@@ -1,0 +1,1367 @@
+{
+  "run_name": "collaborative_tasks_20260428_035921",
+  "scenario_name": "collaborative_tasks",
+  "model_path": ".\\sb3_models_waypoint\\selected\\uav_waypoint_ppo_2600000_steps.zip",
+  "geo_origin": {
+    "origin_lat": 31.95,
+    "origin_lon": 118.85
+  },
+  "terrain": {
+    "type": "CSVTerrainMap",
+    "csv_path": "Envs\\jiangning_mountain_simplified_smoother.csv",
+    "target_extent": [
+      100.0,
+      100.0
+    ],
+    "target_height": 100.0,
+    "resolution": 1.0,
+    "origin": [
+      0.0,
+      0.0
+    ]
+  },
+  "space_dim": [
+    100.0,
+    100.0,
+    15.0
+  ],
+  "obstacle_rule": "hybrid",
+  "obstacles": [
+    {
+      "kind": "hemisphere",
+      "type": "EllipsoidalHemisphereObstacle",
+      "x": 44.0,
+      "y": 18.0,
+      "z": 0.09731148928403854,
+      "radius": 5.090047219508938,
+      "height": 9.082190356684732
+    },
+    {
+      "kind": "hemisphere",
+      "type": "EllipsoidalHemisphereObstacle",
+      "x": 42.0,
+      "y": 50.0,
+      "z": 0.09430568665266037,
+      "radius": 5.224477518067941,
+      "height": 5.090795602617024
+    },
+    {
+      "kind": "cylinder",
+      "type": "CylinderObstacle",
+      "x": 60.0,
+      "y": 76.0,
+      "radius": 8.007045625428866,
+      "height": 9.742380631701073
+    },
+    {
+      "kind": "hemisphere",
+      "type": "EllipsoidalHemisphereObstacle",
+      "x": 78.0,
+      "y": 30.0,
+      "z": 0.09247885644435883,
+      "radius": 8.729976055098616,
+      "height": 5.916595510720014
+    },
+    {
+      "kind": "cylinder",
+      "type": "CylinderObstacle",
+      "x": 80.0,
+      "y": 64.0,
+      "radius": 9.638506048610946,
+      "height": 5.032952562947458
+    }
+  ],
+  "args": {
+    "seed": 7,
+    "config_json": "",
+    "model_root": "./sb3_models_waypoint",
+    "run_id": "",
+    "eval_model_path": ".\\sb3_models_waypoint\\selected\\uav_waypoint_ppo_2600000_steps.zip",
+    "use_global_planner": true,
+    "global_planner_model_root": "./sb3_models_waypoint",
+    "global_planner_run_id": "",
+    "global_planner_model_path": ".\\sb3_models_waypoint\\model\\best_model.zip",
+    "global_planner_max_steps": 24,
+    "global_planner_waypoint_stride": 1,
+    "global_fallback_max_steps": 5,
+    "assignment_provider_module": "assignment_provider.py",
+    "assignment_provider_callable": "assignment_provider",
+    "assignment_provider_model_path": "",
+    "assignment_provider_device": "cpu",
+    "device": "cpu",
+    "output_dir": "",
+    "save_artifacts": true,
+    "render": false,
+    "eval_render_mode": false,
+    "eval_pause": 0.03,
+    "eval_render_every": 5,
+    "eval_capture_every": 5,
+    "eval_gif_fps": 10,
+    "eval_history_stride": 3,
+    "eval_history_smooth_window": 5,
+    "eval_terrain_stride": 2,
+    "n_agents": 10,
+    "active_n_agents": 0,
+    "task_count": 16,
+    "max_steps": 6000,
+    "assignment_json": "",
+    "scenario_json": "Configs\\fixed_task_scenarios\\scenario_test_cluster.json",
+    "space_x": 100.0,
+    "space_y": 100.0,
+    "space_z": 15.0,
+    "origin_lat": 31.95,
+    "origin_lon": 118.85,
+    "terrain_enabled": true,
+    "terrain_source": "csv",
+    "terrain_csv_path": "Envs\\jiangning_mountain_simplified_smoother.csv",
+    "terrain_csv_target_x": 100.0,
+    "terrain_csv_target_y": 100.0,
+    "terrain_csv_target_z": 100.0,
+    "terrain_csv_z_scale": 0.001,
+    "terrain_grid_resolution": 1.0,
+    "terrain_min_clearance": 0.2,
+    "terrain_max_clearance": 1.0,
+    "terrain_match_space_dim": true,
+    "terrain_spawn_clearance": 0.1,
+    "global_waypoint_switch_threshold": 1.5,
+    "global_waypoint_relaxed_threshold": 1.8,
+    "global_waypoint_stagnation_steps": 10,
+    "global_waypoint_skip_steps": 30,
+    "global_waypoint_progress_reset_threshold": 0.02,
+    "global_waypoint_jitter_tolerance": 0.01,
+    "global_waypoint_hold_steps": 3,
+    "global_waypoint_cooldown_steps": 4,
+    "global_waypoint_smoothing_alpha": 0.25,
+    "global_segment_lookahead_distance": 1.5,
+    "global_segment_min_progress_ratio": 0.2,
+    "eval_turn_limit_deg": 35.0,
+    "spawn_max_height": 30.0,
+    "ground_target_clearance": 0.2,
+    "obstacle_rule": "hybrid",
+    "num_obstacles": 0,
+    "scenario_obstacle_count": 6,
+    "terrain_num_hemispheres": 0,
+    "terrain_radius_min": 5.0,
+    "terrain_radius_max": 10.0,
+    "terrain_height_min": 5.0,
+    "terrain_height_max": 10.0,
+    "lowland_height_threshold": 10.0,
+    "lowland_cylinder_radius_min": 5.0,
+    "lowland_cylinder_radius_max": 10.0,
+    "lowland_cylinder_height_min": 5.0,
+    "lowland_cylinder_height_max": 10.0,
+    "spawn_min_height_buffer": 8.0,
+    "task_min_obstacle_clearance": 10.0,
+    "obstacle_min_spacing": 12.0,
+    "uav_speed": 0.06,
+    "decision_period": 1.0,
+    "lidar_rays": 24,
+    "lidar_range": 0.6,
+    "goal_threshold": 1.0,
+    "collab_slot_obstacle_buffer": 2.0,
+    "step_penalty": -0.01,
+    "progress_reward_scale": 2.0,
+    "obstacle_collision_penalty": 80.0,
+    "agent_collision_penalty": 160.0,
+    "goal_reward": 1500.0,
+    "timeout_penalty_scale": 40.0,
+    "collision_radius": 0.02,
+    "hemisphere_exclusion_buffer": 5.0,
+    "avoid_mountain_basins": true,
+    "basin_window_radius": 4,
+    "basin_highland_threshold": 20.0,
+    "basin_relief_threshold": 3.0,
+    "basin_high_neighbor_ratio": 0.35
+  },
+  "scenario_state": {
+    "task_count": 16,
+    "inactive_agents": [],
+    "event_log": [
+      "加载全局规划模型: .\\sb3_models_waypoint\\model\\best_model.zip",
+      "检测到任务目标变化，重新生成全局路点",
+      "开始全局预规划，active agent 数=10 / model slots=10",
+      "全局规划策略决策耗时: total=167.602 ms, avg=0.698 ms/decision, count=240",
+      "全局预规划完成"
+    ],
+    "tasks": {
+      "task_03": {
+        "position": [
+          62.400001525878906,
+          51.79999923706055,
+          0.2986677587032318
+        ],
+        "position_geo": {
+          "enu_km": [
+            62.400001525878906,
+            51.79999923706055,
+            0.2986677587032318
+          ],
+          "latitude": 32.41532518179178,
+          "longitude": 119.51062397011184,
+          "alt_km": 0.2986677587032318
+        },
+        "agents": [
+          "agent_0"
+        ],
+        "label": "task_03",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_0": [
+            62.400001525878906,
+            51.79999923706055,
+            0.2986677587032318
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_0": {
+            "enu_km": [
+              62.400001525878906,
+              51.79999923706055,
+              0.2986677587032318
+            ],
+            "latitude": 32.41532518179178,
+            "longitude": 119.51062397011184,
+            "alt_km": 0.2986677587032318
+          }
+        }
+      },
+      "task_14": {
+        "position": [
+          55.900001525878906,
+          46.0,
+          0.30000001192092896
+        ],
+        "position_geo": {
+          "enu_km": [
+            55.900001525878906,
+            46.0,
+            0.30000001192092896
+          ],
+          "latitude": 32.36322314049587,
+          "longitude": 119.44180897490793,
+          "alt_km": 0.30000001192092896
+        },
+        "agents": [
+          "agent_0",
+          "agent_4"
+        ],
+        "label": "task_14",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_0": [
+            55.597469329833984,
+            44.91644287109375,
+            0.30000001192092896
+          ],
+          "agent_4": [
+            56.20253372192383,
+            47.08355712890625,
+            0.30000001192092896
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_0": {
+            "enu_km": [
+              55.597469329833984,
+              44.91644287109375,
+              0.30000001192092896
+            ],
+            "latitude": 32.35348942571949,
+            "longitude": 119.43860609004334,
+            "alt_km": 0.30000001192092896
+          },
+          "agent_4": {
+            "enu_km": [
+              56.20253372192383,
+              47.08355712890625,
+              0.30000001192092896
+            ],
+            "latitude": 32.37295685527224,
+            "longitude": 119.44501185977252,
+            "alt_km": 0.30000001192092896
+          }
+        }
+      },
+      "task_05": {
+        "position": [
+          59.20000076293945,
+          45.29999923706055,
+          0.29607608914375305
+        ],
+        "position_geo": {
+          "enu_km": [
+            59.20000076293945,
+            45.29999923706055,
+            0.29607608914375305
+          ],
+          "latitude": 32.35693495541736,
+          "longitude": 119.47674581054966,
+          "alt_km": 0.29607608914375305
+        },
+        "agents": [
+          "agent_0"
+        ],
+        "label": "task_05",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_0": [
+            59.20000076293945,
+            45.29999923706055,
+            0.29607608914375305
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_0": {
+            "enu_km": [
+              59.20000076293945,
+              45.29999923706055,
+              0.29607608914375305
+            ],
+            "latitude": 32.35693495541736,
+            "longitude": 119.47674581054966,
+            "alt_km": 0.29607608914375305
+          }
+        }
+      },
+      "task_01": {
+        "position": [
+          61.400001525878906,
+          45.29999923706055,
+          0.296821653842926
+        ],
+        "position_geo": {
+          "enu_km": [
+            61.400001525878906,
+            45.29999923706055,
+            0.296821653842926
+          ],
+          "latitude": 32.35693495541736,
+          "longitude": 119.50003704777278,
+          "alt_km": 0.296821653842926
+        },
+        "agents": [
+          "agent_1"
+        ],
+        "label": "task_01",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_1": [
+            61.400001525878906,
+            45.29999923706055,
+            0.296821653842926
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_1": {
+            "enu_km": [
+              61.400001525878906,
+              45.29999923706055,
+              0.296821653842926
+            ],
+            "latitude": 32.35693495541736,
+            "longitude": 119.50003704777278,
+            "alt_km": 0.296821653842926
+          }
+        }
+      },
+      "task_06": {
+        "position": [
+          57.20000076293945,
+          50.099998474121094,
+          0.29974496364593506
+        ],
+        "position_geo": {
+          "enu_km": [
+            57.20000076293945,
+            50.099998474121094,
+            0.29974496364593506
+          ],
+          "latitude": 32.400053884963356,
+          "longitude": 119.45557196587153,
+          "alt_km": 0.29974496364593506
+        },
+        "agents": [
+          "agent_1"
+        ],
+        "label": "task_06",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_1": [
+            57.20000076293945,
+            50.099998474121094,
+            0.29974496364593506
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_1": {
+            "enu_km": [
+              57.20000076293945,
+              50.099998474121094,
+              0.29974496364593506
+            ],
+            "latitude": 32.400053884963356,
+            "longitude": 119.45557196587153,
+            "alt_km": 0.29974496364593506
+          }
+        }
+      },
+      "task_02": {
+        "position": [
+          57.79999923706055,
+          47.20000076293945,
+          0.29897305369377136
+        ],
+        "position_geo": {
+          "enu_km": [
+            57.79999923706055,
+            47.20000076293945,
+            0.29897305369377136
+          ],
+          "latitude": 32.37400288144933,
+          "longitude": 119.46192410312061,
+          "alt_km": 0.29897305369377136
+        },
+        "agents": [
+          "agent_1"
+        ],
+        "label": "task_02",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_1": [
+            57.79999923706055,
+            47.20000076293945,
+            0.29897305369377136
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_1": {
+            "enu_km": [
+              57.79999923706055,
+              47.20000076293945,
+              0.29897305369377136
+            ],
+            "latitude": 32.37400288144933,
+            "longitude": 119.46192410312061,
+            "alt_km": 0.29897305369377136
+          }
+        }
+      },
+      "task_16": {
+        "position": [
+          63.099998474121094,
+          52.29999923706055,
+          0.29656749963760376
+        ],
+        "position_geo": {
+          "enu_km": [
+            63.099998474121094,
+            52.29999923706055,
+            0.29656749963760376
+          ],
+          "latitude": 32.41981673766673,
+          "longitude": 119.51803478344046,
+          "alt_km": 0.29656749963760376
+        },
+        "agents": [
+          "agent_2",
+          "agent_4"
+        ],
+        "label": "task_16",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_4": [
+            63.786773681640625,
+            51.40895080566406,
+            0.29656749963760376
+          ],
+          "agent_2": [
+            62.41322326660156,
+            53.19104766845703,
+            0.29656749963760376
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_4": {
+            "enu_km": [
+              63.786773681640625,
+              51.40895080566406,
+              0.29656749963760376
+            ],
+            "latitude": 32.41181235003291,
+            "longitude": 119.52530561922686,
+            "alt_km": 0.29656749963760376
+          },
+          "agent_2": {
+            "enu_km": [
+              62.41322326660156,
+              53.19104766845703,
+              0.29656749963760376
+            ],
+            "latitude": 32.42782112530055,
+            "longitude": 119.51076394765406,
+            "alt_km": 0.29656749963760376
+          }
+        }
+      },
+      "task_04": {
+        "position": [
+          63.900001525878906,
+          45.900001525878906,
+          0.29670995473861694
+        ],
+        "position_geo": {
+          "enu_km": [
+            63.900001525878906,
+            45.900001525878906,
+            0.29670995473861694
+          ],
+          "latitude": 32.36232484302802,
+          "longitude": 119.52650435362042,
+          "alt_km": 0.29670995473861694
+        },
+        "agents": [
+          "agent_2"
+        ],
+        "label": "task_04",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_2": [
+            63.900001525878906,
+            45.900001525878906,
+            0.29670995473861694
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_2": {
+            "enu_km": [
+              63.900001525878906,
+              45.900001525878906,
+              0.29670995473861694
+            ],
+            "latitude": 32.36232484302802,
+            "longitude": 119.52650435362042,
+            "alt_km": 0.29670995473861694
+          }
+        }
+      },
+      "task_13": {
+        "position": [
+          64.5999984741211,
+          48.400001525878906,
+          0.29801851511001587
+        ],
+        "position_geo": {
+          "enu_km": [
+            64.5999984741211,
+            48.400001525878906,
+            0.29801851511001587
+          ],
+          "latitude": 32.384782622402795,
+          "longitude": 119.53391516694906,
+          "alt_km": 0.29801851511001587
+        },
+        "agents": [
+          "agent_2",
+          "agent_3"
+        ],
+        "label": "task_13",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_2": [
+            63.69521713256836,
+            49.068580627441406,
+            0.29801851511001587
+          ],
+          "agent_3": [
+            65.50477600097656,
+            47.731422424316406,
+            0.29801851511001587
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_2": {
+            "enu_km": [
+              63.69521713256836,
+              49.068580627441406,
+              0.29801851511001587
+            ],
+            "latitude": 32.390788543185785,
+            "longitude": 119.5243363171522,
+            "alt_km": 0.29801851511001587
+          },
+          "agent_3": {
+            "enu_km": [
+              65.50477600097656,
+              47.731422424316406,
+              0.29801851511001587
+            ],
+            "latitude": 32.3787767016198,
+            "longitude": 119.54349397636,
+            "alt_km": 0.29801851511001587
+          }
+        }
+      },
+      "task_11": {
+        "position": [
+          63.099998474121094,
+          52.0,
+          0.29656749963760376
+        ],
+        "position_geo": {
+          "enu_km": [
+            63.099998474121094,
+            52.0,
+            0.29656749963760376
+          ],
+          "latitude": 32.417121810995326,
+          "longitude": 119.51803478344046,
+          "alt_km": 0.29656749963760376
+        },
+        "agents": [
+          "agent_3",
+          "agent_6"
+        ],
+        "label": "task_11",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_6": [
+            62.4398307800293,
+            52.91093826293945,
+            0.29656749963760376
+          ],
+          "agent_3": [
+            63.76016616821289,
+            51.08906173706055,
+            0.29656749963760376
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_6": {
+            "enu_km": [
+              62.4398307800293,
+              52.91093826293945,
+              0.29656749963760376
+            ],
+            "latitude": 32.42530487120858,
+            "longitude": 119.51104563933235,
+            "alt_km": 0.29656749963760376
+          },
+          "agent_3": {
+            "enu_km": [
+              63.76016616821289,
+              51.08906173706055,
+              0.29656749963760376
+            ],
+            "latitude": 32.40893875078208,
+            "longitude": 119.52502392754856,
+            "alt_km": 0.29656749963760376
+          }
+        }
+      },
+      "task_08": {
+        "position": [
+          61.5,
+          50.400001525878906,
+          0.29974567890167236
+        ],
+        "position_geo": {
+          "enu_km": [
+            61.5,
+            50.400001525878906,
+            0.29974567890167236
+          ],
+          "latitude": 32.402748845902615,
+          "longitude": 119.50109572385232,
+          "alt_km": 0.29974567890167236
+        },
+        "agents": [
+          "agent_3",
+          "agent_9"
+        ],
+        "label": "task_08",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_3": [
+            61.42884826660156,
+            51.52275085449219,
+            0.29974567890167236
+          ],
+          "agent_9": [
+            61.57115173339844,
+            49.277252197265625,
+            0.29974567890167236
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_3": {
+            "enu_km": [
+              61.42884826660156,
+              51.52275085449219,
+              0.29974567890167236
+            ],
+            "latitude": 32.41283462858868,
+            "longitude": 119.50034244597654,
+            "alt_km": 0.29974567890167236
+          },
+          "agent_9": {
+            "enu_km": [
+              61.57115173339844,
+              49.277252197265625,
+              0.29974567890167236
+            ],
+            "latitude": 32.392663063216546,
+            "longitude": 119.5018490017281,
+            "alt_km": 0.29974567890167236
+          }
+        }
+      },
+      "task_07": {
+        "position": [
+          55.29999923706055,
+          47.0,
+          0.29982608556747437
+        ],
+        "position_geo": {
+          "enu_km": [
+            55.29999923706055,
+            47.0,
+            0.29982608556747437
+          ],
+          "latitude": 32.372206252245775,
+          "longitude": 119.43545679727295,
+          "alt_km": 0.29982608556747437
+        },
+        "agents": [
+          "agent_4",
+          "agent_7"
+        ],
+        "label": "task_07",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_4": [
+            55.47802734375,
+            48.11082458496094,
+            0.29982608556747437
+          ],
+          "agent_7": [
+            55.121971130371094,
+            45.88917541503906,
+            0.29982608556747437
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_4": {
+            "enu_km": [
+              55.47802734375,
+              48.11082458496094,
+              0.29982608556747437
+            ],
+            "latitude": 32.38218491362703,
+            "longitude": 119.43734156701265,
+            "alt_km": 0.29982608556747437
+          },
+          "agent_7": {
+            "enu_km": [
+              55.121971130371094,
+              45.88917541503906,
+              0.29982608556747437
+            ],
+            "latitude": 32.36222759086453,
+            "longitude": 119.43357202753326,
+            "alt_km": 0.29982608556747437
+          }
+        }
+      },
+      "task_09": {
+        "position": [
+          57.20000076293945,
+          50.900001525878906,
+          0.29974496364593506
+        ],
+        "position_geo": {
+          "enu_km": [
+            57.20000076293945,
+            50.900001525878906,
+            0.29974496364593506
+          ],
+          "latitude": 32.40724040177757,
+          "longitude": 119.45557196587153,
+          "alt_km": 0.29974496364593506
+        },
+        "agents": [
+          "agent_5"
+        ],
+        "label": "task_09",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_5": [
+            57.20000076293945,
+            50.900001525878906,
+            0.29974496364593506
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_5": {
+            "enu_km": [
+              57.20000076293945,
+              50.900001525878906,
+              0.29974496364593506
+            ],
+            "latitude": 32.40724040177757,
+            "longitude": 119.45557196587153,
+            "alt_km": 0.29974496364593506
+          }
+        }
+      },
+      "task_15": {
+        "position": [
+          63.5,
+          51.0,
+          0.2979649305343628
+        ],
+        "position_geo": {
+          "enu_km": [
+            63.5,
+            51.0,
+            0.2979649305343628
+          ],
+          "latitude": 32.40813869924542,
+          "longitude": 119.52226956853045,
+          "alt_km": 0.2979649305343628
+        },
+        "agents": [
+          "agent_5",
+          "agent_7"
+        ],
+        "label": "task_15",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_7": [
+            62.92115020751953,
+            51.96465301513672,
+            0.2979649305343628
+          ],
+          "agent_5": [
+            64.07884979248047,
+            50.03534698486328,
+            0.2979649305343628
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_7": {
+            "enu_km": [
+              62.92115020751953,
+              51.96465301513672,
+              0.2979649305343628
+            ],
+            "latitude": 32.41680428508028,
+            "longitude": 119.51614133073147,
+            "alt_km": 0.2979649305343628
+          },
+          "agent_5": {
+            "enu_km": [
+              64.07884979248047,
+              50.03534698486328,
+              0.2979649305343628
+            ],
+            "latitude": 32.39947311341056,
+            "longitude": 119.52839780632942,
+            "alt_km": 0.2979649305343628
+          }
+        }
+      },
+      "task_12": {
+        "position": [
+          58.400001525878906,
+          46.599998474121094,
+          0.2970936596393585
+        ],
+        "position_geo": {
+          "enu_km": [
+            58.400001525878906,
+            46.599998474121094,
+            0.2970936596393585
+          ],
+          "latitude": 32.368612993838674,
+          "longitude": 119.46827628075559,
+          "alt_km": 0.2970936596393585
+        },
+        "agents": [
+          "agent_6"
+        ],
+        "label": "task_12",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_6": [
+            58.400001525878906,
+            46.599998474121094,
+            0.2970936596393585
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_6": {
+            "enu_km": [
+              58.400001525878906,
+              46.599998474121094,
+              0.2970936596393585
+            ],
+            "latitude": 32.368612993838674,
+            "longitude": 119.46827628075559,
+            "alt_km": 0.2970936596393585
+          }
+        }
+      },
+      "task_10": {
+        "position": [
+          63.099998474121094,
+          45.099998474121094,
+          0.29670995473861694
+        ],
+        "position_geo": {
+          "enu_km": [
+            63.099998474121094,
+            45.099998474121094,
+            0.29670995473861694
+          ],
+          "latitude": 32.355138326213805,
+          "longitude": 119.51803478344046,
+          "alt_km": 0.29670995473861694
+        },
+        "agents": [
+          "agent_7",
+          "agent_8"
+        ],
+        "label": "task_10",
+        "active": true,
+        "completed": false,
+        "slot_positions": {
+          "agent_8": [
+            63.81907653808594,
+            45.965187072753906,
+            0.29670995473861694
+          ],
+          "agent_7": [
+            62.38092041015625,
+            44.23480987548828,
+            0.29670995473861694
+          ]
+        },
+        "slot_positions_geo": {
+          "agent_8": {
+            "enu_km": [
+              63.81907653808594,
+              45.965187072753906,
+              0.29670995473861694
+            ],
+            "latitude": 32.362910412080076,
+            "longitude": 119.52564760705938,
+            "alt_km": 0.29670995473861694
+          },
+          "agent_7": {
+            "enu_km": [
+              62.38092041015625,
+              44.23480987548828,
+              0.29670995473861694
+            ],
+            "latitude": 32.34736624034754,
+            "longitude": 119.51042195982154,
+            "alt_km": 0.29670995473861694
+          }
+        }
+      }
+    },
+    "agent_queues": {
+      "agent_0": [
+        "task_03",
+        "task_14",
+        "task_05"
+      ],
+      "agent_1": [
+        "task_01",
+        "task_06",
+        "task_02"
+      ],
+      "agent_2": [
+        "task_16",
+        "task_04",
+        "task_13"
+      ],
+      "agent_3": [
+        "task_11",
+        "task_13",
+        "task_08"
+      ],
+      "agent_4": [
+        "task_16",
+        "task_14",
+        "task_07"
+      ],
+      "agent_5": [
+        "task_09",
+        "task_15"
+      ],
+      "agent_6": [
+        "task_11",
+        "task_12"
+      ],
+      "agent_7": [
+        "task_07",
+        "task_15",
+        "task_10"
+      ],
+      "agent_8": [
+        "task_10"
+      ],
+      "agent_9": [
+        "task_08"
+      ]
+    }
+  },
+  "agents": {
+    "agent_0": {
+      "start": [
+        10.0,
+        10.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          10.0,
+          10.0,
+          3.0
+        ],
+        "latitude": 32.0398311174991,
+        "longitude": 118.95586922339062,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        62.400001525878906,
+        51.79999923706055,
+        0.2986677587032318
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          62.400001525878906,
+          51.79999923706055,
+          0.2986677587032318
+        ],
+        "latitude": 32.41532518179178,
+        "longitude": 119.51062397011184,
+        "alt_km": 0.2986677587032318
+      },
+      "initial_distance": 67.08425903320312
+    },
+    "agent_1": {
+      "start": [
+        10.0,
+        90.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          10.0,
+          90.0,
+          3.0
+        ],
+        "latitude": 32.758480057491916,
+        "longitude": 118.95586922339062,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        61.400001525878906,
+        45.29999923706055,
+        0.296821653842926
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          61.400001525878906,
+          45.29999923706055,
+          0.296821653842926
+        ],
+        "latitude": 32.35693495541736,
+        "longitude": 119.50003704777278,
+        "alt_km": 0.296821653842926
+      },
+      "initial_distance": 68.1715316772461
+    },
+    "agent_2": {
+      "start": [
+        90.0,
+        10.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          90.0,
+          10.0,
+          3.0
+        ],
+        "latitude": 32.0398311174991,
+        "longitude": 119.8028230105156,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        62.41322326660156,
+        53.19104766845703,
+        0.29656749963760376
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          62.41322326660156,
+          53.19104766845703,
+          0.29656749963760376
+        ],
+        "latitude": 32.42782112530055,
+        "longitude": 119.51076394765406,
+        "alt_km": 0.29656749963760376
+      },
+      "initial_distance": 51.320613861083984
+    },
+    "agent_3": {
+      "start": [
+        90.0,
+        90.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          90.0,
+          90.0,
+          3.0
+        ],
+        "latitude": 32.758480057491916,
+        "longitude": 119.8028230105156,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        63.76016616821289,
+        51.08906173706055,
+        0.29656749963760376
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          63.76016616821289,
+          51.08906173706055,
+          0.29656749963760376
+        ],
+        "latitude": 32.40893875078208,
+        "longitude": 119.52502392754856,
+        "alt_km": 0.29656749963760376
+      },
+      "initial_distance": 47.009559631347656
+    },
+    "agent_4": {
+      "start": [
+        50.0,
+        10.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          50.0,
+          10.0,
+          3.0
+        ],
+        "latitude": 32.0398311174991,
+        "longitude": 119.3793461169531,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        63.786773681640625,
+        51.40895080566406,
+        0.29656749963760376
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          63.786773681640625,
+          51.40895080566406,
+          0.29656749963760376
+        ],
+        "latitude": 32.41181235003291,
+        "longitude": 119.52530561922686,
+        "alt_km": 0.29656749963760376
+      },
+      "initial_distance": 43.727394104003906
+    },
+    "agent_5": {
+      "start": [
+        50.0,
+        90.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          50.0,
+          90.0,
+          3.0
+        ],
+        "latitude": 32.758480057491916,
+        "longitude": 119.3793461169531,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        57.20000076293945,
+        50.900001525878906,
+        0.29974496364593506
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          57.20000076293945,
+          50.900001525878906,
+          0.29974496364593506
+        ],
+        "latitude": 32.40724040177757,
+        "longitude": 119.45557196587153,
+        "alt_km": 0.29974496364593506
+      },
+      "initial_distance": 39.84897994995117
+    },
+    "agent_6": {
+      "start": [
+        10.0,
+        50.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          10.0,
+          50.0,
+          3.0
+        ],
+        "latitude": 32.39915558749551,
+        "longitude": 118.95586922339062,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        62.4398307800293,
+        52.91093826293945,
+        0.29656749963760376
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          62.4398307800293,
+          52.91093826293945,
+          0.29656749963760376
+        ],
+        "latitude": 32.42530487120858,
+        "longitude": 119.51104563933235,
+        "alt_km": 0.29656749963760376
+      },
+      "initial_distance": 52.59009552001953
+    },
+    "agent_7": {
+      "start": [
+        90.0,
+        50.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          90.0,
+          50.0,
+          3.0
+        ],
+        "latitude": 32.39915558749551,
+        "longitude": 119.8028230105156,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        55.121971130371094,
+        45.88917541503906,
+        0.29982608556747437
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          55.121971130371094,
+          45.88917541503906,
+          0.29982608556747437
+        ],
+        "latitude": 32.36222759086453,
+        "longitude": 119.43357202753326,
+        "alt_km": 0.29982608556747437
+      },
+      "initial_distance": 35.22309875488281
+    },
+    "agent_8": {
+      "start": [
+        20.0,
+        20.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          20.0,
+          20.0,
+          3.0
+        ],
+        "latitude": 32.1296622349982,
+        "longitude": 119.06173844678123,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        63.81907653808594,
+        45.965187072753906,
+        0.29670995473861694
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          63.81907653808594,
+          45.965187072753906,
+          0.29670995473861694
+        ],
+        "latitude": 32.362910412080076,
+        "longitude": 119.52564760705938,
+        "alt_km": 0.29670995473861694
+      },
+      "initial_distance": 51.0059814453125
+    },
+    "agent_9": {
+      "start": [
+        80.0,
+        80.0,
+        3.0
+      ],
+      "start_geo": {
+        "enu_km": [
+          80.0,
+          80.0,
+          3.0
+        ],
+        "latitude": 32.66864893999281,
+        "longitude": 119.69695378712497,
+        "alt_km": 3.0
+      },
+      "current_target": [
+        61.57115173339844,
+        49.277252197265625,
+        0.29974567890167236
+      ],
+      "current_target_geo": {
+        "enu_km": [
+          61.57115173339844,
+          49.277252197265625,
+          0.29974567890167236
+        ],
+        "latitude": 32.392663063216546,
+        "longitude": 119.5018490017281,
+        "alt_km": 0.29974567890167236
+      },
+      "initial_distance": 35.92771911621094
+    }
+  }
+}
