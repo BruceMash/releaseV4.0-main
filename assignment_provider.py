@@ -253,15 +253,33 @@ def _parse_scenario(scenario_payload: dict) -> Tuple[List[dict], List[dict], lis
     agent_names = [f"agent_{i}" for i in range(n_platforms)]
     task_ids = [f"task_{i + 1:02d}" for i in range(n_targets)]
 
-    # ---------- 解析障碍物（字段名 obstacle_xy）----------
-    obstacle_xy = scenario_payload.get('obstacle_xy', [])
-    obstacles: List[List[float]] = []
-    for obs in obstacle_xy:
-        if len(obs) >= 2:
-            ox = float(obs[0]) * COORD_SCALE
-            oy = float(obs[1]) * COORD_SCALE
-            radius = float(obs[2]) * COORD_SCALE if len(obs) >= 3 else 6000.0  # 默认 6km
-            obstacles.append([ox, oy, radius])
+    # ---------- 解析障碍物（字段名 obstacles，单位 km）----------
+    obstacle_payloads = scenario_payload.get('obstacles', scenario_payload.get('obstacle_xy', []))
+    obstacles: List[Dict[str, float | str]] = []
+    for obs in obstacle_payloads:
+        if isinstance(obs, dict):
+            center = obs.get('position', obs.get('center', []))
+            ox = obs.get('x', center[0] if len(center) >= 1 else None)
+            oy = obs.get('y', center[1] if len(center) >= 2 else None)
+            if ox is None or oy is None:
+                raise ValueError(f"障碍物缺少 x/y 坐标: {obs}")
+            kind = str(obs.get('kind', obs.get('type', 'cylinder'))).lower()
+            obstacles.append({
+                'kind': 'hemisphere' if 'hemi' in kind or '半球' in kind else 'cylinder',
+                'x': float(ox) * COORD_SCALE,
+                'y': float(oy) * COORD_SCALE,
+                'radius': float(obs.get('radius', 6.0)) * COORD_SCALE,
+                'height': float(obs.get('height', 20.0)) * COORD_SCALE,
+            })
+        elif len(obs) >= 2:
+            raw_kind = str(obs[3]).lower() if len(obs) >= 4 else 'cylinder'
+            obstacles.append({
+                'kind': 'hemisphere' if 'hemi' in raw_kind or '半球' in raw_kind else 'cylinder',
+                'x': float(obs[0]) * COORD_SCALE,
+                'y': float(obs[1]) * COORD_SCALE,
+                'radius': float(obs[2]) * COORD_SCALE if len(obs) >= 3 else 6000.0,
+                'height': float(obs[4]) * COORD_SCALE if len(obs) >= 5 else 20000.0,
+            })
 
     return platform_configs, target_configs, agent_names, task_ids, obstacles
 
@@ -525,32 +543,45 @@ def _save_3d_assignment(env: TerrainEnv,
                 np.zeros_like(theta), color='red', alpha=0.6,
                 linewidth=0.5, zorder=3)
 
-    # ---------- 3. 障碍物（来自 scenario 的 obstacle_xy）----------
-    obs_list: List[List[float]] = []
+    # ---------- 3. 障碍物（来自 scenario 的 obstacles）----------
+    obs_list: List[Dict[str, float | str]] = []
     if obstacles:
         for obs in obstacles:
             if isinstance(obs, dict):
                 ox = float(obs.get('x', obs.get('center', [0, 0])[0]))
                 oy = float(obs.get('y', obs.get('center', [0, 0])[1]))
                 radius = float(obs.get('radius', obs.get('r', 6000.0)))
-                obs_list.append([ox, oy, radius])
+                height = float(obs.get('height', 20000.0))
+                kind = str(obs.get('kind', obs.get('type', 'cylinder'))).lower()
+                obs_list.append({'x': ox, 'y': oy, 'radius': radius, 'height': height, 'kind': kind})
             elif isinstance(obs, (list, tuple, np.ndarray)):
                 arr = list(obs)
                 if len(arr) >= 2:
                     ox, oy = float(arr[0]), float(arr[1])
                     radius = float(arr[2]) if len(arr) >= 3 else 6000.0
-                    obs_list.append([ox, oy, radius])
+                    kind = str(arr[3]).lower() if len(arr) >= 4 else 'cylinder'
+                    height = float(arr[4]) if len(arr) >= 5 else 20000.0
+                    obs_list.append({'x': ox, 'y': oy, 'radius': radius, 'height': height, 'kind': kind})
 
     if obs_list:
         for obs in obs_list:
-            ox, oy, obs_radius = obs
-            obs_height = 20000.0  # 障碍物高度 [m]
+            ox = float(obs['x'])
+            oy = float(obs['y'])
+            obs_radius = float(obs['radius'])
+            obs_height = float(obs['height'])
+            obs_kind = str(obs.get('kind', 'cylinder')).lower()
 
             z_obs = np.linspace(0, obs_height, 8)
             theta_obs = np.linspace(0, 2 * np.pi, 16)
             Z_obs, Theta_obs = np.meshgrid(z_obs, theta_obs)
             X_obs = ox + obs_radius * np.cos(Theta_obs)
             Y_obs = oy + obs_radius * np.sin(Theta_obs)
+            if 'hemi' in obs_kind or '半球' in obs_kind:
+                phi_obs = np.linspace(0, np.pi / 2, 10)
+                Theta_hemi, Phi_hemi = np.meshgrid(theta_obs, phi_obs)
+                X_obs = ox + obs_radius * np.cos(Theta_hemi) * np.sin(Phi_hemi)
+                Y_obs = oy + obs_radius * np.sin(Theta_hemi) * np.sin(Phi_hemi)
+                Z_obs = obs_height * np.cos(Phi_hemi)
             ax.plot_surface(X_obs, Y_obs, Z_obs, color='#7f8c8d', alpha=0.35,
                             rstride=1, cstride=1, zorder=4, linewidth=0)
 
@@ -792,7 +823,9 @@ def _save_3d_assignment(env: TerrainEnv,
     # 障碍物（俯视图）
     if obs_list:
         for obs in obs_list:
-            ox, oy, obs_radius = obs
+            ox = float(obs['x'])
+            oy = float(obs['y'])
+            obs_radius = float(obs['radius'])
             circle_obs = plt.Circle((ox, oy), obs_radius, color='#7f8c8d', alpha=0.5, zorder=3)
             ax3.add_patch(circle_obs)
             ax3.annotate('障碍', (ox, oy), textcoords="offset points", xytext=(0, 0),

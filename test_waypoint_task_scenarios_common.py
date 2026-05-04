@@ -2192,11 +2192,11 @@ def _segment_point_distance_2d(start_xy, end_xy, point_xy):
 
 def _resolve_collaborative_obstacle_centers(env, scenario_payload=None):
     centers = []
-    obstacle_xy = scenario_payload.get("obstacle_xy") if isinstance(scenario_payload, dict) else None
-    if isinstance(obstacle_xy, list):
-        for point in obstacle_xy:
-            if len(point) >= 2:
-                centers.append(np.array([float(point[0]), float(point[1])], dtype=np.float32))
+    obstacle_payloads = _scenario_obstacle_payloads(scenario_payload)
+    for point in obstacle_payloads:
+        x_value, y_value = _scenario_obstacle_xy(point)
+        if x_value is not None and y_value is not None:
+            centers.append(np.array([x_value, y_value], dtype=np.float32))
 
     if not centers:
         for obs in getattr(env, "obstacles", []):
@@ -2897,33 +2897,82 @@ def _resolve_lowland_height_threshold(env, args):
     return _meters_to_env_height(env, getattr(args, "lowland_height_threshold", 10.0))
 
 
+def _scenario_obstacle_payloads(scenario_payload):
+    if not isinstance(scenario_payload, dict):
+        return []
+    obstacles = scenario_payload.get("obstacles")
+    if isinstance(obstacles, list):
+        return list(obstacles)
+    obstacle_xy = scenario_payload.get("obstacle_xy")
+    if isinstance(obstacle_xy, list):
+        return list(obstacle_xy)
+    return []
+
+
+def _scenario_obstacle_xy(payload):
+    if isinstance(payload, dict):
+        if "position" in payload:
+            position = payload.get("position")
+            if isinstance(position, (list, tuple)) and len(position) >= 2:
+                return float(position[0]), float(position[1])
+        if "center" in payload:
+            center = payload.get("center")
+            if isinstance(center, (list, tuple)) and len(center) >= 2:
+                return float(center[0]), float(center[1])
+        if "x" in payload and "y" in payload:
+            return float(payload["x"]), float(payload["y"])
+        return None, None
+    if isinstance(payload, (list, tuple)) and len(payload) >= 2:
+        return float(payload[0]), float(payload[1])
+    return None, None
+
+
+def _scenario_obstacle_kind(payload, env, x, y, args):
+    if isinstance(payload, dict):
+        raw_kind = str(payload.get("kind", payload.get("type", ""))).strip().lower()
+        if raw_kind in {"cylinder", "cyl", "圆柱", "cylinderobstacle"}:
+            return "cylinder"
+        if raw_kind in {"hemisphere", "hemi", "半球", "ellipsoidalhemisphereobstacle"}:
+            return "hemisphere"
+        raise ValueError(f"障碍物缺少有效类型: {payload}")
+    if isinstance(payload, (list, tuple)) and len(payload) >= 4:
+        raw_kind = str(payload[3]).strip().lower()
+        if raw_kind in {"cylinder", "cyl", "圆柱", "cylinderobstacle"}:
+            return "cylinder"
+        if raw_kind in {"hemisphere", "hemi", "半球", "ellipsoidalhemisphereobstacle"}:
+            return "hemisphere"
+        raise ValueError(f"障碍物缺少有效类型: {payload}")
+
+    surface_height = float(env._terrain_surface_height(x, y))
+    lowland_threshold = _resolve_lowland_height_threshold(env, args)
+    return "cylinder" if surface_height < lowland_threshold else "hemisphere"
+
+
+def _scenario_obstacle_float(payload, key, index, default):
+    if isinstance(payload, dict) and key in payload:
+        return float(payload[key])
+    if isinstance(payload, (list, tuple)) and len(payload) > index:
+        return float(payload[index])
+    return float(default)
+
+
 def build_obstacles_from_xy(env, obstacle_xy, args):
     built = []
-    lowland_threshold = _resolve_lowland_height_threshold(env, args)
     for point in obstacle_xy:
-        x = float(point[0])
-        y = float(point[1])
+        x, y = _scenario_obstacle_xy(point)
+        if x is None or y is None:
+            raise ValueError(f"障碍物缺少 x/y 坐标: {point}")
         surface_height = float(env._terrain_surface_height(x, y))
-        if surface_height < lowland_threshold:
-            radius = float(np.random.uniform(
-                min(args.lowland_cylinder_radius_min, args.lowland_cylinder_radius_max),
-                max(args.lowland_cylinder_radius_min, args.lowland_cylinder_radius_max),
-            ))
-            height = float(np.random.uniform(
-                min(args.lowland_cylinder_height_min, args.lowland_cylinder_height_max),
-                max(args.lowland_cylinder_height_min, args.lowland_cylinder_height_max),
-            ))
+        kind = _scenario_obstacle_kind(point, env, x, y, args)
+        if kind == "cylinder":
+            radius = _scenario_obstacle_float(point, "radius", 2, args.lowland_cylinder_radius_max)
+            height = _scenario_obstacle_float(point, "height", 4, args.lowland_cylinder_height_max)
             built.append(CylinderObstacle(x, y, radius, height))
         else:
-            radius = float(np.random.uniform(
-                min(args.terrain_radius_min, args.terrain_radius_max),
-                max(args.terrain_radius_min, args.terrain_radius_max),
-            ))
-            height = float(np.random.uniform(
-                min(args.terrain_height_min, args.terrain_height_max),
-                max(args.terrain_height_min, args.terrain_height_max),
-            ))
-            built.append(EllipsoidalHemisphereObstacle(x, y, radius, height, z=surface_height))
+            radius = _scenario_obstacle_float(point, "radius", 2, args.terrain_radius_max)
+            height = _scenario_obstacle_float(point, "height", 4, args.terrain_height_max)
+            z_value = _scenario_obstacle_float(point, "z", 5, surface_height)
+            built.append(EllipsoidalHemisphereObstacle(x, y, radius, height, z=z_value))
     return built
 
 
@@ -3627,9 +3676,9 @@ def run_task_scenario(args, scenario_name, build_state_fn, on_post_step=None, is
     _apply_active_agent_mask(env, state, args)
     state["global_planner_enabled"] = bool(getattr(args, "use_global_planner", False))
     _ensure_global_nav_state(state, env.possible_agents)
-    obstacle_xy = scenario_payload.get("obstacle_xy") if isinstance(scenario_payload, dict) else None
-    if isinstance(obstacle_xy, list) and obstacle_xy:
-        scenario_obstacles = build_obstacles_from_xy(env, obstacle_xy, args)
+    obstacle_payloads = _scenario_obstacle_payloads(scenario_payload)
+    if obstacle_payloads:
+        scenario_obstacles = build_obstacles_from_xy(env, obstacle_payloads, args)
         env.obstacles = list(scenario_obstacles)
     else:
         scenario_obstacles = _sample_scenario_obstacles(env, state["tasks"], args)

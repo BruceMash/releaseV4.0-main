@@ -1924,7 +1924,9 @@ def _plot_waypoint_env(
         )
 
     for agent in env.possible_agents:
-        if agent in inactive_agents:
+        is_damaged = agent in damaged_agents
+        # 损失智能体会被业务状态放入 inactive_agents，但图中仍需要保留损失位置标记。
+        if agent in inactive_agents and not is_damaged:
             continue
         if agent not in env.agent_positions or agent not in env.agent_targets:
             continue
@@ -1933,7 +1935,6 @@ def _plot_waypoint_env(
         is_active = agent in env.agents
         is_done = getattr(env, "agent_dones", {}).get(agent, False)
         is_collided = agent in collided_agents
-        is_damaged = agent in damaged_agents
         position = env.agent_positions[agent]
         target = env.agent_targets[agent]
         last_motion = env.agent_last_motion.get(agent, np.zeros(3, dtype=np.float32))

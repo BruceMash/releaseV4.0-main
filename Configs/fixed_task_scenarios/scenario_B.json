@@ -32,11 +32,11 @@
     [90.0, 86.0, 0.2],
     [98.0, 96.0, 0.2]
   ],
-  "obstacle_xy": [
-    [40.0, 18.0],
-    [46.0, 46.0],
-    [54.0, 78.0],
-    [70.0, 30.0],
-    [78.0, 64.0]
+  "obstacles": [
+    {"kind": "cylinder", "x": 40.0, "y": 18.0, "radius": 6.0, "height": 8.0},
+    {"kind": "hemisphere", "x": 46.0, "y": 46.0, "radius": 7.0, "height": 8.0},
+    {"kind": "hemisphere", "x": 54.0, "y": 78.0, "radius": 7.0, "height": 8.0},
+    {"kind": "cylinder", "x": 70.0, "y": 30.0, "radius": 6.0, "height": 8.0},
+    {"kind": "hemisphere", "x": 78.0, "y": 64.0, "radius": 7.0, "height": 8.0}
   ]
 }
