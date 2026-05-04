@@ -243,18 +243,18 @@ def _resolve_eval_model_path(args):
             return final_model
         return ""
 
-    if not os.path.exists("./sb3_models_waypoint/"):
+    if not os.path.exists("./sb3_models_waypoint_global/"):
         return ""
 
     runs = [
         d
-        for d in os.listdir("./sb3_models_waypoint/")
-        if os.path.isdir(os.path.join("./sb3_models_waypoint/", d))
+        for d in os.listdir("./sb3_models_waypoint_global/")
+        if os.path.isdir(os.path.join("./sb3_models_waypoint_global/", d))
     ]
     if not runs:
         return ""
     runs.sort(reverse=True)
-    model_dir = f"./sb3_models_waypoint/{runs[0]}/"
+    model_dir = f"./sb3_models_waypoint_global/{runs[0]}/"
     best_model = os.path.join(model_dir, "best_model", "best_model.zip")
     final_model = os.path.join(model_dir, "ppo_uav_waypoint_final.zip")
     if os.path.exists(best_model):

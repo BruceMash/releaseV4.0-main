@@ -53,9 +53,8 @@ from waypoint_params import(
     _merge_args_from_config_json
 )
 
-
 DEFAULT_MODEL_ROOT = "./sb3_models_waypoint"
-DEFAULT_GLOBAL_PLANNER_MODEL_ROOT = "./sb3_models_waypoint"
+DEFAULT_GLOBAL_PLANNER_MODEL_ROOT = "./sb3_models_waypoint_global"
 
 
 def _parse_bool(value): # 处理parser类的布尔值
@@ -334,16 +333,10 @@ def _resolve_latest_run_id(model_root): # 获取最新模型
 
 
 def resolve_model_path(args):   # 解算模型
-    if args.eval_model_path:
-        return args.eval_model_path
-    run_id = args.run_id
-    if not run_id:
-        run_id = _resolve_latest_run_id(args.model_root)
-        if run_id is None:
-            raise FileNotFoundError(f"未在 {args.model_root} 下找到可用训练记录。")
-        print(f"未指定 run_id，自动使用最新训练记录 {run_id}")
-    model_dir = os.path.join(args.model_root, run_id)
-    return _resolve_model_path_from_dir(model_dir)
+    model_path = str(getattr(args, "eval_model_path", "") or "").strip()
+    assert model_path, "必须通过 --eval_model_path 显式指定底层路点模型文件。"
+    assert os.path.exists(model_path), f"底层路点模型文件不存在: {model_path}"
+    return model_path
 
 
 def _resolve_model_dir_from_model_path(model_path):
@@ -363,23 +356,9 @@ def _load_json_file(path):
 
 def resolve_global_planner_model_path(args):
     explicit_model_path = str(getattr(args, "global_planner_model_path", "") or "").strip()
-    if explicit_model_path:
-        if not os.path.exists(explicit_model_path):
-            raise FileNotFoundError(f"未找到全局规划模型文件: {explicit_model_path}")
-        return explicit_model_path
-
-    planner_root = str(getattr(args, "global_planner_model_root", DEFAULT_GLOBAL_PLANNER_MODEL_ROOT) or "").strip()
-    planner_run_id = str(getattr(args, "global_planner_run_id", "") or "").strip()
-    if planner_run_id:
-        planner_dir = os.path.join(planner_root, planner_run_id)
-        return _resolve_model_path_from_dir(planner_dir)
-
-    latest_run_id = _resolve_latest_run_id(planner_root)
-    if latest_run_id is None:
-        raise FileNotFoundError(f"未在 {planner_root} 下找到可用的全局规划模型。")
-    planner_dir = os.path.join(planner_root, latest_run_id)
-    print(f"未指定全局规划 run_id，自动使用最新记录 {latest_run_id}")
-    return _resolve_model_path_from_dir(planner_dir)
+    assert explicit_model_path, "启用全局规划时，必须通过 --global_planner_model_path 显式指定全局规划模型文件。"
+    assert os.path.exists(explicit_model_path), f"全局规划模型文件不存在: {explicit_model_path}"
+    return explicit_model_path
 
 
 def _load_global_planner_config(model_path):

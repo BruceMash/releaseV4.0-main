@@ -36,7 +36,7 @@ import argparse
 import os
 
 DEFAULT_TERRAIN_CSV = os.path.join("Envs", "jiangning_mountain_simplified_smoother.csv")
-DEFAULT_EVAL_MODEL_PATH = os.path.join("sb3_models_waypoint", "model", "best_model.zip")
+DEFAULT_EVAL_MODEL_PATH = os.path.join("sb3_models_waypoint_global", "model", "best_model.zip")
 DEFAULT_OBSTACLES_PATH = os.path.join("Configs", "fixed_task_scenarios", "scenario_A.json")
 
 

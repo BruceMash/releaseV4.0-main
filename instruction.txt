@@ -1,0 +1,68 @@
+"releaseV3.0-main"
+- 整体程序使用说明
+ ".vscode"目录:
+ settings.json
+
+ "assignment"目录:（任务分配）
+  └── "assignment_provider.py"（任务分配与路径规划的对接程序，作为模块被路径规划端程序调用。也可以独立运行测试，输出任务分配序列、图表及3D图）
+  └── "best_model_checkpoint.pth"（bibi.py训练得到的全局最优任务分配模型）
+
+ "backups"目录：（部分文件的备份）
+
+ "Configs"目录:
+  └── fixed_task_scenarios：（放置典型测试场景文件）
+    ├── scenario_A.json（固定配置模板）
+    ├── scenario_A_collaborate.json（（固定配置模板，有预设突发事件）
+    ├── scenario_B.json（固定配置模板）
+    ├── scenario_test_cluster.json（16个目标全部挤在中心(50,50)附近，平台分散四周，测试防过载/分散分配）
+    ├── scenario_test_line.json（平台在底部排成一排，目标在顶部排成一排，测试全覆盖能力）
+    ├── scenario_test_near.json（3侦察平台与3侦察目标近距离配对，其余在远端，测试就近原则）
+    ├── scenario_test_short.json（只设置5平台6目标，测试平台或目标数减少时能否运行）
+
+  └── eval_20260408_123653_setup.json（跑评估时自动保存的场景快照。记录了某次评估的随机种子结果：地形参数、障碍物精确坐标、每架无人机的起点/终点、训练超参数。
+  └── eval_20260413_163939_setup.json（同上）
+
+ "Envs"目录：
+  └── continuous_3d_waypoint_env.py（主环境（大尺度）。无人机在 100×100×100 km 空间里飞行。包含完整地形碰撞检测、LiDAR 模拟、奖励函数、机间碰撞、超时处理等。）
+  └── continuous_3d_waypoint_env_global_planner.py（全局规划器环境（小尺度）。单位为米，步长 3 米，面向局部避障。结构更轻量。）
+  └── jiangning_mountain_simplified_smoother.csv（测试用的江宁地形）
+  └── terrain_heightmap.py（地形模块。负责读取 CSV 高程数据（江宁山地），做重采样、平滑、高度缩放，并提供地形表面高度查询和碰撞检测接口）
+
+
+ "icons"目录：（绘图的图标设置）
+  └── 固定翼无人机.svg
+  └── 旗子.svg
+
+
+ "sb3_models_waypoint"目录：
+  └── eval_artifacts：
+
+  └── model：
+    ├── best_model.zip（最佳模型）
+    ├── smallscale_eval_final_20260414_205803.png
+
+  └── selected：
+    ├── agent_loss_artifacts（平台损失场景下的最终任务分配+路径规划图片、gif）
+    ├── collaborative_tasks_artifacts （典型固定测试场景下的最终任务分配+路径规划图片、gif）
+    ├── dynamic_task_increase_artifacts（任务增加场景下的最终任务分配+路径规划图片、gif）
+    ├── uav_waypoint_ppo_2600000_steps.zip
+
+
+"assignment_3d_initial.png"（独立运行assignment_provider.py时，得到的初始任务分配3D图）
+"assignment_3d_replan.png"（独立运行assignment_provider.py时，突发事件下得到的任务重分配3D图）
+"assignment_provider.py"（任务分配与路径规划的对接程序，作为模块被路径规划端程序调用。也可以独立运行测试，输出任务分配序列、图表及3D图）
+"best_model_checkpoint.pth"（bibi.py训练得到的全局最优任务分配模型）
+"bibi.py"（任务分配训练主程序（含训练、推理、可视化））
+"continuous_3d_waypoint_env_small_scale.py"（定义了无人机飞行的3D环境，面向小范围避障场景。）
+"external_assignment_provider_torch_example.py"（接口模板/示例，演示任务分配模型应该怎么接入这个框架）
+"instruction.txt"（本说明书）
+"system_params.py"（全局参数统一配置文件，修改本文件中的参数值即可调整整个系统的行为）
+"test_sb3_waypoint_global_planner.py"（加载训练好的模型，做waypoint测试并画出3D/2D飞行轨迹图。）
+"test_waypoint_agent_loss.py"（无人机损失场景。飞到中途有几架无人机坠毁，测试应急重分配。）
+"test_waypoint_collaborative_tasks.py"（协同任务场景。多架无人机合作完成同一个任务，会计算每架飞机的"站位"和环绕轨道。）
+"test_waypoint_dynamic_task_increase.py"（动态新增任务场景。开局只给一部分任务，飞到一半突然新增几个任务，触发实时重分配）
+"test_waypoint_task_scenarios_common.py"（公共基础模块。包括：读取场景JSON、调用任务分配接口、全局导航、碰撞检测、保存结果、生成GIF等。其它测试脚本都依赖它。）
+"train_sb3_ppo_waypoint.py"（主训练脚本。包含训练、评估、自动保存模型、生成GIF轨迹图等功能。）
+"train_sb3_ppo_waypoint_global_planner.py"（全局规划器训练。训练一个"粗粒度"的导航模型，负责大致路径规划）
+"waypoint_params.py"(重规划参数类)
+"waypoint_global_planner_params"(全局规划参数类)
