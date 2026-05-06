@@ -136,38 +136,50 @@ def _assert_no_simultaneous_event_types(events):
 
 def _assert_points_outside_obstacles(env, scenario_payload, args, task_points):
     obstacle_payloads = _scenario_obstacle_payloads(scenario_payload)
-    if not obstacle_payloads:
-        return
-
-    scenario_obstacles = build_obstacles_from_xy(env, obstacle_payloads, args)
+    scenario_obstacles = build_obstacles_from_xy(env, obstacle_payloads, args) if obstacle_payloads else []
     original_obstacles = list(getattr(env, "obstacles", []))
     try:
         env.obstacles = list(scenario_obstacles)
 
-        def _point_is_blocked(position):
-            if env._is_collision(position[0], position[1], position[2]):
-                return True
+        def _point_inside_configured_obstacle(position):
             return any(
                 obstacle.contains(position[0], position[1], position[2])
                 for obstacle in scenario_obstacles
             )
 
-        invalid_starts = []
+        def _point_below_terrain_safe_height(position):
+            terrain = getattr(env, "terrain", None)
+            if terrain is None or not getattr(terrain, "enabled", False):
+                return False
+            surface_height = float(env._terrain_surface_height(position[0], position[1]))
+            min_clearance = float(getattr(terrain, "min_clearance", 0.0))
+            return float(position[2]) < surface_height + min_clearance - 1e-6
+
+        invalid_obstacle_starts = []
+        invalid_terrain_starts = []
         for agent, position in getattr(env, "agent_positions", {}).items():
             position = np.asarray(position, dtype=np.float32)
-            if _point_is_blocked(position):
-                invalid_starts.append(str(agent))
+            if _point_inside_configured_obstacle(position):
+                invalid_obstacle_starts.append(str(agent))
+            if _point_below_terrain_safe_height(position):
+                invalid_terrain_starts.append(str(agent))
 
-        invalid_tasks = []
+        invalid_obstacle_tasks = []
+        invalid_terrain_tasks = []
         for index, position in enumerate(task_points):
             position = np.asarray(position, dtype=np.float32)
-            if _point_is_blocked(position):
-                invalid_tasks.append(f"task_{index + 1:02d}")
+            task_id = f"task_{index + 1:02d}"
+            if _point_inside_configured_obstacle(position):
+                invalid_obstacle_tasks.append(task_id)
+            if _point_below_terrain_safe_height(position):
+                invalid_terrain_tasks.append(task_id)
     finally:
         env.obstacles = original_obstacles
 
-    assert not invalid_starts, f"起始点落在障碍物内部: {invalid_starts}"
-    assert not invalid_tasks, f"目标点落在障碍物内部: {invalid_tasks}"
+    assert not invalid_obstacle_starts, f"起始点落在圆柱/半球障碍物内部: {invalid_obstacle_starts}"
+    assert not invalid_obstacle_tasks, f"目标点落在圆柱/半球障碍物内部: {invalid_obstacle_tasks}"
+    assert not invalid_terrain_starts, f"起始点低于地形安全高度: {invalid_terrain_starts}"
+    assert not invalid_terrain_tasks, f"目标点低于地形安全高度: {invalid_terrain_tasks}"
 
 
 def _active_task_ids(state):

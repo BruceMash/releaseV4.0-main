@@ -63,7 +63,7 @@ import json
 import os
 import re
 
-DEFAULT_TERRAIN_CSV = os.path.join("Envs", "jiangning_mountain_simplified_smoother.csv")
+DEFAULT_TERRAIN_CSV = os.path.join("Envs", "江宁.csv")
 ICON_DIR = "icons"
 UAV_ICON_PATH = os.path.join(ICON_DIR, "固定翼无人机.svg")
 TASK_ICON_PATH = os.path.join(ICON_DIR, "旗子.svg")

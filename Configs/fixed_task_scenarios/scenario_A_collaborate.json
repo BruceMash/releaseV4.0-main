@@ -32,7 +32,7 @@
   "_comment_agent_loss": "agent_loss 只会被 test_waypoint_agent_loss.py 读取并触发；用于单独测试无人机减少后的任务重分配。",
   "agent_loss": {
     "_comment": "loss_step 时将 lost_agents 标记为不可用；这里等价于从 10 架减少到 6 架。",
-    "loss_step": 300,
+    "loss_step": 450,
     "lost_agents": [
       "agent_6",
       "agent_7",
@@ -42,16 +42,16 @@
   },
   "task_height_mode": "agl",
   "start_positions": [
-    [8.0, 10.0, 16.0],
-    [20.0, 8.0, 18.0],
-    [34.0, 12.0, 15.0],
-    [8.0, 28.0, 17.0],
-    [24.0, 38.0, 19.0],
-    [40.0, 24.0, 16.0],
-    [10.0, 54.0, 18.0],
-    [26.0, 66.0, 17.0],
-    [12.0, 86.0, 20.0],
-    [34.0, 82.0, 18.0]
+    [8.0, 10.0, 3.0],
+    [20.0, 8.0, 2.0],
+    [34.0, 12.0, 2.0],
+    [8.0, 28.0, 3.0],
+    [24.0, 38.0, 2.0],
+    [40.0, 24.0, 3.0],
+    [10.0, 54.0, 2.0],
+    [26.0, 66.0, 2.0],
+    [12.0, 86.0, 3.0],
+    [34.0, 82.0, 3.0]
   ],
   "task_positions": [
     [58.0, 10.0, 0.2],
@@ -73,9 +73,9 @@
   ],
   "obstacles": [
     {"kind": "cylinder", "x": 44.0, "y": 18.0, "radius": 6.0, "height": 8.0},
-    {"kind": "hemisphere", "x": 42.0, "y": 55.0, "radius": 7.0, "height": 8.0},
-    {"kind": "hemisphere", "x": 60.0, "y": 70.0, "radius": 7.0, "height": 8.0},
+    {"kind": "hemisphere", "x": 42.0, "y": 55.0, "radius": 6.0, "height": 8.0},
+    {"kind": "hemisphere", "x": 60.0, "y": 70.0, "radius": 6.0, "height": 8.0},
     {"kind": "cylinder", "x": 78.0, "y": 30.0, "radius": 6.0, "height": 8.0},
-    {"kind": "hemisphere", "x": 80.0, "y": 64.0, "radius": 7.0, "height": 8.0}
+    {"kind": "hemisphere", "x": 80.0, "y": 64.0, "radius": 6.0, "height": 8.0}
   ]
 }
