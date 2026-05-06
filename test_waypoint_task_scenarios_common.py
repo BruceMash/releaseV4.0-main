@@ -1934,6 +1934,12 @@ def load_scenario_payload(path):    # 读取场景
         payload = json.load(f)
     if not isinstance(payload, dict):
         raise ValueError("scenario_json 必须是 JSON 对象。")
+    situation = payload.get("situation")
+    if isinstance(situation, dict):
+        merged = dict(payload)
+        for key, value in situation.items():
+            merged.setdefault(str(key), value)
+        payload = merged
     return payload
 
 
