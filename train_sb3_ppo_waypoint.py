@@ -1732,6 +1732,7 @@ def _plot_waypoint_env(
     ax3d.set_ylabel("Y (km)")
     ax3d.set_zlabel("Z (m)" if _uses_raw_csv_heightmap_z(env) else "Z (km)")
     ax3d.set_title(f"Waypoint 3D View - Step: {step}", fontsize=14)
+    ax3d.view_init(elev=12, azim=45)
     ax3d.xaxis.pane.set_facecolor((0.94, 0.97, 1.0, 0.18))
     ax3d.yaxis.pane.set_facecolor((0.94, 0.97, 1.0, 0.18))
     ax3d.zaxis.pane.set_facecolor((0.96, 0.98, 1.0, 0.12))
@@ -2422,7 +2423,7 @@ def evaluate(args):
     ax3d = fig.add_subplot(121, projection="3d")
     ax2d = fig.add_subplot(122)
     fig.subplots_adjust(right=0.72, wspace=0.16)
-    ax3d.view_init(elev=30, azim=45)
+    ax3d.view_init(elev=12, azim=45)
     eval_artifact_dir = os.path.join(model_dir, "eval_artifacts")
     eval_run_name = datetime.datetime.now().strftime("eval_%Y%m%d_%H%M%S")
     captured_frames = []
@@ -2776,7 +2777,7 @@ def evaluate(args):
     ax3d = fig.add_subplot(121, projection="3d")
     ax2d = fig.add_subplot(122)
     fig.subplots_adjust(right=0.72, wspace=0.16)
-    ax3d.view_init(elev=30, azim=45)
+    ax3d.view_init(elev=12, azim=45)
     if render_mode_enabled:
         plt.ion()
     else:
