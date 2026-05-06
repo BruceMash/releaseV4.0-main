@@ -212,9 +212,9 @@ def build_waypoint_env_kwargs(args_or_none=None, n_agents=5, max_steps=200):
         "terrain_spawn_clearance": getattr(args, "terrain_spawn_clearance", 1.0)
         if args is not None
         else 1.0,
-        "spawn_max_height": getattr(args, "spawn_max_height", 30.0)
+        "spawn_max_height": getattr(args, "spawn_max_height", None)
         if args is not None
-        else 30.0,
+        else None,
         "ground_target_clearance": getattr(args, "ground_target_clearance", 0.5)
         if args is not None
         else 0.5,
@@ -402,8 +402,8 @@ def add_waypoint_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--spawn_max_height",
         type=float,
-        default=30.0,
-        help="起点采样高度上限（km）",
+        default=None,
+        help="起点采样高度上限（km）；默认不限制",
     )
     parser.add_argument(
         "--ground_target_clearance",

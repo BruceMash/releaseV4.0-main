@@ -1727,7 +1727,7 @@ def _plot_waypoint_env(
 
     ax3d.set_xlim(0, env.X)
     ax3d.set_ylim(0, env.Y)
-    ax3d.set_zlim(0, max(float(getattr(env, "Z", 0.0)), 15.0))
+    ax3d.set_zlim(0, 4.0)
     ax3d.set_xlabel("X (km)")
     ax3d.set_ylabel("Y (km)")
     ax3d.set_zlabel("Z (m)" if _uses_raw_csv_heightmap_z(env) else "Z (km)")

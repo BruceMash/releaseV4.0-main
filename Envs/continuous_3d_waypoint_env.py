@@ -78,7 +78,7 @@ class UAVWaypoint3DMAPFEnv(ParallelEnv):
         terrain_max_clearance=None,
         terrain_match_space_dim=True,
         terrain_spawn_clearance=1.0,
-        spawn_max_height=30.0,
+        spawn_max_height=None,
         ground_target_clearance=0.001,
         terrain_csv_target_x=None,
         terrain_csv_target_y=None,
@@ -137,7 +137,11 @@ class UAVWaypoint3DMAPFEnv(ParallelEnv):
         self.terrain_radius_range = terrain_radius_range
         self.terrain_height_range = terrain_height_range
         self.terrain_spawn_clearance = terrain_spawn_clearance
-        self.spawn_max_height = float(min(max(spawn_max_height, 0.0), self.Z))
+        self.spawn_max_height = (
+            None
+            if spawn_max_height is None
+            else float(min(max(spawn_max_height, 0.0), self.Z))
+        )
         self.ground_target_clearance = float(ground_target_clearance)
         self.terrain_match_space_dim = terrain_match_space_dim
         self.waypoint_step_size = waypoint_step_size
@@ -559,7 +563,8 @@ class UAVWaypoint3DMAPFEnv(ParallelEnv):
             )
             z_min = max(z_min, 0.0)
             z_upper = self.Z if z_max is None else min(self.Z, z_max)
-            z_upper = min(z_upper, self.spawn_max_height)
+            if self.spawn_max_height is not None:
+                z_upper = min(z_upper, self.spawn_max_height)
             if z_min >= z_upper:
                 continue
             z = np.random.uniform(z_min, z_upper)
