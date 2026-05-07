@@ -1,5 +1,3 @@
-﻿
-
 # 调用示例
 # python test_waypoint_collaborative_tasks.py
 #     --scenario_json Configs\fixed_task_scenarios\scenario_A_collaborate.json ^
@@ -2003,9 +2001,10 @@ def _attach_geo_to_point_payload(point, geo_origin):
     return payload
 
 
-def _clip_point_height(env, point, z_max=3.0):
+def _clip_point_height(env, point, z_max=None):
     clipped = np.asarray(point, dtype=np.float32).copy()
-    clipped[2] = float(np.clip(clipped[2], 0.0, min(float(z_max), float(env.Z))))
+    upper = float(env.Z) if z_max is None else min(float(z_max), float(env.Z))
+    clipped[2] = float(np.clip(clipped[2], 0.0, upper))
     return clipped
 
 
@@ -2017,7 +2016,7 @@ def sample_task_points(env, count, existing_positions=None):    # 采样任务�
             min_distance=env.spawn_min_separation,
             existing_positions=existing_positions,
         )
-        task = _clip_point_height(env, task, z_max=3.0)
+        task = _clip_point_height(env, task)
         tasks.append(np.asarray(task, dtype=np.float32))
         existing_positions.append(np.asarray(task, dtype=np.float32))
     return tasks
@@ -2047,14 +2046,12 @@ def build_tasks_from_specs(task_points, task_specs):   #
         if task_position is None:
             raise KeyError(f"未找到任务 {task_id} 对应的位置，无法构建任务字典。")
         task_position = np.asarray(task_position, dtype=np.float32).copy()
-        task_position[2] = float(np.clip(task_position[2], 0.0, 3.0))
         slot_positions = spec.get("slot_positions")
         normalized_slot_positions = None
         if isinstance(slot_positions, dict):
             normalized_slot_positions = {}
             for agent, target in slot_positions.items():
                 clipped_target = np.asarray(target, dtype=np.float32).copy()
-                clipped_target[2] = float(np.clip(clipped_target[2], 0.0, 3.0))
                 normalized_slot_positions[str(agent)] = clipped_target
         tasks[task_id] = {
             "position": task_position,
@@ -2160,12 +2157,8 @@ def get_task_target_for_agent(task, agent): # 构建agent的任务目标
     if isinstance(slot_positions, dict):
         slot_target = slot_positions.get(str(agent))
         if slot_target is not None:
-            clipped = np.asarray(slot_target, dtype=np.float32).copy()
-            clipped[2] = float(np.clip(clipped[2], 0.0, 3.0))
-            return clipped
-    clipped = np.asarray(task["position"], dtype=np.float32).copy()
-    clipped[2] = float(np.clip(clipped[2], 0.0, 3.0))
-    return clipped
+            return np.asarray(slot_target, dtype=np.float32).copy()
+    return np.asarray(task["position"], dtype=np.float32).copy()
 
 
 _COLLAB_ORBIT_MIN_RADIUS = 1.2
@@ -2655,7 +2648,7 @@ def apply_fixed_start_positions(env, start_positions):  # 给定初始位置
     env.agents = env.possible_agents.copy()
     env.step_cnt = 0
     for agent_idx, agent in enumerate(env.possible_agents):
-        start = _clip_point_height(env, start_positions[agent_idx], z_max=3.0)
+        start = _clip_point_height(env, start_positions[agent_idx])
         env.agent_positions[agent] = start
         env.agent_last_motion[agent] = np.zeros(3, dtype=np.float32)
         env.agent_targets[agent] = start.copy()
@@ -2878,7 +2871,7 @@ def resolve_task_points(env, args, scenario_payload, existing_positions=None, co
         scenario_payload.get("task_height_mode", "absolute")
         if isinstance(scenario_payload, dict)
         else "absolute"
-    ).strip().lower()
+    ).split(",", 1)[0].strip().lower()
     if isinstance(task_positions, list) and len(task_positions) >= count:
         resolved_positions = []
         for idx in range(count):
@@ -3453,7 +3446,7 @@ def build_base_parser(description): # 构建参数parser
     parser.add_argument("--terrain_csv_path", type=str, default=DEFAULT_TERRAIN_CSV)
     parser.add_argument("--terrain_csv_target_x", type=float, default=100.0)
     parser.add_argument("--terrain_csv_target_y", type=float, default=100.0)
-    parser.add_argument("--terrain_csv_target_z", type=float, default=100.0)
+    parser.add_argument("--terrain_csv_target_z", type=float, default=None)
     parser.add_argument("--terrain_csv_z_scale", type=float, default=0.001)
     parser.add_argument("--terrain_grid_resolution", type=float, default=1.0)
     parser.add_argument("--terrain_min_clearance", type=float, default=0.2)
@@ -3476,7 +3469,7 @@ def build_base_parser(description): # 构建参数parser
     parser.add_argument("--global_segment_min_progress_ratio", type=float, default=0.2)
 
     parser.add_argument("--eval_turn_limit_deg", type=float, default=35.0)
-    parser.add_argument("--spawn_max_height", type=float, default=30.0)
+    parser.add_argument("--spawn_max_height", type=float, default=None)
     parser.add_argument("--ground_target_clearance", type=float, default=0.2)
     parser.add_argument("--obstacle_rule", type=str, default="hybrid", choices=["primitives", "terrain", "hybrid"])
     parser.add_argument("--num_obstacles", type=int, default=0)
@@ -3657,6 +3650,16 @@ def run_task_scenario(args, scenario_name, build_state_fn, on_post_step=None, is
 
     env = build_env(args)
     env.reset(seed=args.seed)
+    terrain = getattr(env, "terrain", None)
+    height_map = getattr(terrain, "height_map", None)
+    if height_map is not None:
+        print(
+            "地形高度范围: "
+            f"min={float(np.min(height_map)):.3f}, "
+            f"max={float(np.max(height_map)):.3f}, "
+            f"scale={float(getattr(terrain, 'z_scale', 1.0)):.6g}, "
+            f"target_z={getattr(terrain, 'target_height', None)}"
+        )
 
     loaded_setup = getattr(args, "_loaded_config_json", None)
     if isinstance(loaded_setup, dict) and "obstacles" in loaded_setup and "agents" in loaded_setup:

@@ -31,15 +31,14 @@
   },
   "_comment_agent_loss": "agent_loss 只会被 test_waypoint_agent_loss.py 读取并触发；用于单独测试无人机减少后的任务重分配。",
   "agent_loss": {
-    "_comment": "loss_step 时将 lost_agents 标记为不可用；这里等价于从 10 架减少到 6 架。",
+    "_comment": "loss_step 时将 lost_agents 标记为不可用。",
     "loss_step": 450,
     "lost_agents": [
       "agent_6",
-      "agent_7",
-      "agent_8",
-      "agent_9"
+      "agent_7"
     ]
   },
+  "_comment_task_height_mode": "task_height_mode=agl 表示 task_positions 的 z 是高于当前地形的高度；坐标格式为 [x, y, z]。",
   "task_height_mode": "agl",
   "start_positions": [
     [8.0, 10.0, 3.0],

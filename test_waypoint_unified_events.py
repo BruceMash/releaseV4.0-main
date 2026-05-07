@@ -399,6 +399,15 @@ def _apply_agent_loss_event(step, env, state, event):
     if not lost_agents:
         lost_agents = [item.strip() for item in state.get("_args").lost_agents.split(",") if item.strip()]
     lost_agents = [agent for agent in lost_agents if agent in env.possible_agents]
+    if not lost_agents:
+        return
+
+    # 损失无人机虽然不再参与任务分配，但仍然需要保留在渲染元数据中，
+    # 否则可视化只能看到它被移出活动队列，看不到事故发生位置。
+    state["loss_triggered"] = True
+    state["lost_agents"] = _dedupe_task_ids(list(state.get("lost_agents", [])) + lost_agents)
+    state["damaged_agents"] = _dedupe_task_ids(list(state.get("damaged_agents", [])) + lost_agents)
+
     future_inactive_agents = set(state.get("inactive_agents", set())) | set(lost_agents)
     remaining_tasks = []
     for agent in lost_agents:
