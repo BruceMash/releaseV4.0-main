@@ -142,10 +142,10 @@ def build_waypoint_env_kwargs(args_or_none=None, n_agents=5, max_steps=200):
         "space_dim": (
             getattr(args, "space_x", 100.0),
             getattr(args, "space_y", 100.0),
-            getattr(args, "space_z", 15.0),
+            getattr(args, "space_z", 4.0),
         )
         if args is not None
-        else (100.0, 100.0, 15.0),
+        else (100.0, 100.0, 4.0),
         "n_agents": n_agents,
         "max_steps": max_steps,
         "render_mode": None,
@@ -298,7 +298,7 @@ def add_waypoint_arguments(parser: argparse.ArgumentParser) -> None:
 
     parser.add_argument("--space_x", type=float, default=100.0, help="环境 X 尺寸")
     parser.add_argument("--space_y", type=float, default=100.0, help="环境 Y 尺寸")
-    parser.add_argument("--space_z", type=float, default=100.0, help="环境 Z 尺寸")  # km
+    parser.add_argument("--space_z", type=float, default=4.0, help="环境 Z 尺寸")  # km
 
     parser.add_argument(
         "--obstacle_rule",

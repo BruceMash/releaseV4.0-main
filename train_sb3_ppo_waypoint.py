@@ -1533,9 +1533,74 @@ def _cached_cylinder_mesh(radius, height, z_steps=50, theta_steps=50):
     return x_grid, y_grid, z_grid
 
 
-def _draw_cylinder(ax, x, y, radius, height, color="gray", alpha=0.5):
+def _scene_bounds_mask(x_grid, y_grid, z_grid=None, xy_bounds=None, z_bounds=None):
+    mask = np.zeros_like(x_grid, dtype=bool)
+    if xy_bounds is not None:
+        x_min, x_max, y_min, y_max = [float(value) for value in xy_bounds]
+        mask |= (
+            (x_grid < x_min)
+            | (x_grid > x_max)
+            | (y_grid < y_min)
+            | (y_grid > y_max)
+        )
+    if z_grid is not None and z_bounds is not None:
+        z_min, z_max = [float(value) for value in z_bounds]
+        mask |= (z_grid < z_min) | (z_grid > z_max)
+    return mask
+
+
+def _scene_xy_mask(x_grid, y_grid, bounds):
+    if bounds is None:
+        return np.zeros_like(x_grid, dtype=bool)
+    return _scene_bounds_mask(x_grid, y_grid, xy_bounds=bounds)
+
+
+def _mask_scene_grid(x_grid, y_grid, *value_grids, xy_bounds=None, z_bounds=None):
+    z_grid = value_grids[0] if value_grids else None
+    mask = _scene_bounds_mask(x_grid, y_grid, z_grid=z_grid, xy_bounds=xy_bounds, z_bounds=z_bounds)
+    if bool(np.all(mask)):
+        return None
+    masked = [
+        np.ma.array(x_grid, mask=mask),
+        np.ma.array(y_grid, mask=mask),
+    ]
+    masked.extend(np.ma.array(value_grid, mask=mask) for value_grid in value_grids)
+    return tuple(masked)
+
+
+def _clip_line_to_scene(x_values, y_values, z_values, xy_bounds=None, z_bounds=None):
+    x_values = np.asarray(x_values, dtype=np.float32).copy()
+    y_values = np.asarray(y_values, dtype=np.float32).copy()
+    z_values = np.asarray(z_values, dtype=np.float32).copy()
+    mask = _scene_bounds_mask(x_values, y_values, z_grid=z_values, xy_bounds=xy_bounds, z_bounds=z_bounds)
+    if bool(np.all(mask)):
+        return None
+    x_values[mask] = np.nan
+    y_values[mask] = np.nan
+    z_values[mask] = np.nan
+    return x_values, y_values, z_values
+
+
+def _add_clipped_circle(ax, circle):
+    circle.set_clip_on(True)
+    circle.set_clip_path(ax.patch)
+    ax.add_patch(circle)
+    return circle
+
+
+def _draw_cylinder(ax, x, y, radius, height, color="gray", alpha=0.5, xy_bounds=None, z_bounds=None):
     x_grid, y_grid, z_grid = _cached_cylinder_mesh(float(radius), float(height))
-    ax.plot_surface(x_grid + x, y_grid + y, z_grid, color=color, alpha=alpha, shade=True)
+    clipped = _mask_scene_grid(
+        x_grid + x,
+        y_grid + y,
+        z_grid,
+        xy_bounds=xy_bounds,
+        z_bounds=z_bounds,
+    )
+    if clipped is None:
+        return None
+    x_plot, y_plot, z_plot = clipped
+    return ax.plot_surface(x_plot, y_plot, z_plot, color=color, alpha=alpha, shade=True)
 
 
 @lru_cache(maxsize=128)
@@ -1549,9 +1614,19 @@ def _cached_ground_disc_mesh(radius, theta_steps=60, radial_steps=20):
     return x_grid, y_grid, z_grid
 
 
-def _draw_ground_disc(ax, x, y, radius, color="gray", alpha=0.18):
+def _draw_ground_disc(ax, x, y, radius, color="gray", alpha=0.18, xy_bounds=None, z_bounds=None):
     x_grid, y_grid, z_grid = _cached_ground_disc_mesh(float(radius))
-    ax.plot_surface(x_grid + x, y_grid + y, z_grid, color=color, alpha=alpha, shade=False)
+    clipped = _mask_scene_grid(
+        x_grid + x,
+        y_grid + y,
+        z_grid,
+        xy_bounds=xy_bounds,
+        z_bounds=z_bounds,
+    )
+    if clipped is None:
+        return None
+    x_plot, y_plot, z_plot = clipped
+    return ax.plot_surface(x_plot, y_plot, z_plot, color=color, alpha=alpha, shade=False)
 
 
 def _get_terrain_render_cache(env, terrain_stride=1, alpha_3d=0.35):
@@ -1661,7 +1736,7 @@ def _cached_hemisphere_mesh(radius, height, theta_steps=72, phi_steps=36):
     )
 
 
-def _draw_hemisphere(ax, x, y, z, radius, height, color="darkorange", alpha=0.34, z_offset=0.0):
+def _draw_hemisphere(ax, x, y, z, radius, height, color="darkorange", alpha=0.34, z_offset=0.0, xy_bounds=None, z_bounds=None):
     (
         x_grid,
         y_grid,
@@ -1677,10 +1752,21 @@ def _draw_hemisphere(ax, x, y, z, radius, height, color="darkorange", alpha=0.34
     facecolors[..., :3] = np.clip(base_rgb * strength[..., None] + 0.08, 0.0, 1.0)
     facecolors[..., 3] = alpha
 
-    surface = ax.plot_surface(
+    clipped = _mask_scene_grid(
         x_grid + x,
         y_grid + y,
         z_grid + z + z_offset,
+        xy_bounds=xy_bounds,
+        z_bounds=z_bounds,
+    )
+    if clipped is None:
+        return None
+    x_plot, y_plot, z_plot = clipped
+
+    surface = ax.plot_surface(
+        x_plot,
+        y_plot,
+        z_plot,
         facecolors=facecolors,
         linewidth=0,
         antialiased=True,
@@ -1690,23 +1776,39 @@ def _draw_hemisphere(ax, x, y, z, radius, height, color="darkorange", alpha=0.34
         surface.set_zsort("max")
 
     for x_line, y_line, z_line in ring_lines:
-        ax.plot(
+        clipped_line = _clip_line_to_scene(
             x + x_line,
             y + y_line,
             z + z_offset + z_line,
-            color="goldenrod",
-            linewidth=0.9,
-            alpha=0.55,
+            xy_bounds=xy_bounds,
+            z_bounds=z_bounds,
         )
+        if clipped_line is not None:
+            ax.plot(
+                clipped_line[0],
+                clipped_line[1],
+                clipped_line[2],
+                color="goldenrod",
+                linewidth=0.9,
+                alpha=0.55,
+            )
 
-    ax.plot(
+    clipped_rim = _clip_line_to_scene(
         x + rim_x,
         y + rim_y,
         z + z_offset + rim_z,
-        color="saddlebrown",
-        linewidth=1.2,
-        alpha=0.8,
+        xy_bounds=xy_bounds,
+        z_bounds=z_bounds,
     )
+    if clipped_rim is not None:
+        ax.plot(
+            clipped_rim[0],
+            clipped_rim[1],
+            clipped_rim[2],
+            color="saddlebrown",
+            linewidth=1.2,
+            alpha=0.8,
+        )
 
     return surface
 
@@ -1725,9 +1827,10 @@ def _plot_waypoint_env(
     render_meta = getattr(env, "_render_meta", {})
     geo_origin = render_meta.get("geo_origin") if isinstance(render_meta, dict) else None
 
+    render_z_max = max(float(getattr(env, "Z", 0.0)), 1e-6)
     ax3d.set_xlim(0, env.X)
     ax3d.set_ylim(0, env.Y)
-    ax3d.set_zlim(0, 4000.0 if _uses_raw_csv_heightmap_z(env) else 4.0)
+    ax3d.set_zlim(0, render_z_max)
     ax3d.set_xlabel("X (km)")
     ax3d.set_ylabel("Y (km)")
     ax3d.set_zlabel("Z (m)" if _uses_raw_csv_heightmap_z(env) else "Z (km)")
@@ -1788,6 +1891,8 @@ def _plot_waypoint_env(
 
     _draw_task_status_panels(ax2d, render_meta)
 
+    scene_xy_bounds = (0.0, float(env.X), 0.0, float(env.Y))
+    scene_z_bounds = (0.0, render_z_max)
     for obs_idx, obs in enumerate(env.obstacles):
         if getattr(obs, "kind", "cylinder") == "hemisphere":
             if discovered_hemisphere_indices is not None and obs_idx not in discovered_hemisphere_indices:
@@ -1802,12 +1907,25 @@ def _plot_waypoint_env(
                 color="darkorange",
                 alpha=0.30,
                 z_offset=0.0,
+                xy_bounds=scene_xy_bounds,
+                z_bounds=scene_z_bounds,
             )
-            _draw_ground_disc(ax3d, obs.x, obs.y, obs.radius, color="darkorange", alpha=0.10)
-            ax2d.add_patch(
-                Circle((obs.x, obs.y), obs.radius, color="darkorange", alpha=0.22)
+            _draw_ground_disc(
+                ax3d,
+                obs.x,
+                obs.y,
+                obs.radius,
+                color="darkorange",
+                alpha=0.10,
+                xy_bounds=scene_xy_bounds,
+                z_bounds=scene_z_bounds,
             )
-            ax2d.add_patch(
+            _add_clipped_circle(
+                ax2d,
+                Circle((obs.x, obs.y), obs.radius, color="darkorange", alpha=0.22),
+            )
+            _add_clipped_circle(
+                ax2d,
                 Circle(
                     (obs.x, obs.y),
                     obs.radius,
@@ -1818,9 +1936,25 @@ def _plot_waypoint_env(
                 )
             )
         else:
-            _draw_cylinder(ax3d, obs.x, obs.y, obs.radius, obs.height, color="steelblue", alpha=0.32)
-            ax2d.add_patch(Circle((obs.x, obs.y), obs.radius, color="steelblue", alpha=0.22))
-            ax2d.add_patch(Circle((obs.x, obs.y), obs.radius, fill=False, color="navy", linewidth=1.2, alpha=0.85))
+            _draw_cylinder(
+                ax3d,
+                obs.x,
+                obs.y,
+                obs.radius,
+                obs.height,
+                color="steelblue",
+                alpha=0.32,
+                xy_bounds=scene_xy_bounds,
+                z_bounds=scene_z_bounds,
+            )
+            _add_clipped_circle(
+                ax2d,
+                Circle((obs.x, obs.y), obs.radius, color="steelblue", alpha=0.22),
+            )
+            _add_clipped_circle(
+                ax2d,
+                Circle((obs.x, obs.y), obs.radius, fill=False, color="navy", linewidth=1.2, alpha=0.85),
+            )
 
     colors = plt.cm.rainbow(np.linspace(0, 1, env.n_agents))
     color_map = {agent: colors[index] for index, agent in enumerate(env.possible_agents)}

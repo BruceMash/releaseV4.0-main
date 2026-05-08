@@ -899,6 +899,15 @@ def _find_nearest_obstacle_for_apf(env, position):
     return best_obstacle, float(best_edge_distance)
 
 
+def _mark_apf_obstacle_visible_for_render(env, state, obstacle):
+    if obstacle is None or getattr(obstacle, "kind", "") != "hemisphere":
+        return
+    for idx, item in enumerate(getattr(env, "obstacles", [])):
+        if item is obstacle:
+            state.setdefault("discovered_hemisphere_indices", set()).add(int(idx))
+            return
+
+
 def _should_activate_apf_override(env, state, agent, guidance_target):
     active_map = state.setdefault("apf_override_active", {})
     if bool(active_map.get(agent, False)):
@@ -921,6 +930,7 @@ def _should_activate_apf_override(env, state, agent, guidance_target):
 
     if segment_blocked and trigger_near_obstacle and (trigger_stagnation or trigger_lidar):
         state.setdefault("apf_override_last_obstacle", {})[agent] = nearest_obstacle
+        _mark_apf_obstacle_visible_for_render(env, state, nearest_obstacle)
         return True
     return False
 
@@ -981,6 +991,7 @@ def _compute_apf_override_action(env, state, agent, guidance_target, previous_ac
         away_unit = away_xy / away_norm
         tangent_left = np.array([-away_unit[1], away_unit[0]], dtype=np.float32)
         tangent_right = -tangent_left
+        _mark_apf_obstacle_visible_for_render(env, state, closest_obstacle)
 
         goal_xy = goal_vec[:2]
         prev_xy = np.asarray(previous_action, dtype=np.float32)[:2]
@@ -3434,7 +3445,7 @@ def build_base_parser(description): # 构建参数parser
     # 场景大小（笛卡尔）
     parser.add_argument("--space_x", type=float, default=100.0)
     parser.add_argument("--space_y", type=float, default=100.0)
-    parser.add_argument("--space_z", type=float, default=15.0)
+    parser.add_argument("--space_z", type=float, default=4.0)
 
     # 初始经纬高
     parser.add_argument("--origin_lat", type=float, default=31.95)
